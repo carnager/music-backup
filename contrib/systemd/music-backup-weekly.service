@@ -1,0 +1,11 @@
+[Unit]
+Description=Music backup: prune old snapshots
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/music-backup weekly
+Nice=10
+IOSchedulingClass=idle
+# Stopped from the page, restic gets time to release its lock.
+TimeoutStopSec=60

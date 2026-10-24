@@ -1,0 +1,11 @@
+[Unit]
+Description=Music backup: check every track and part of the backup
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/music-backup monthly
+Nice=10
+IOSchedulingClass=idle
+# Stopped from the page, restic gets time to release its lock.
+TimeoutStopSec=60

@@ -1,0 +1,11 @@
+[Unit]
+Description=Music backup: check the audio, then back up
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/music-backup daily
+Nice=10
+IOSchedulingClass=idle
+# Stopped from the page, restic gets time to release its lock.
+TimeoutStopSec=60

@@ -1,0 +1,11 @@
+[Unit]
+Description=The music backup's web page
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/music-backup serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Music backup check, every month
+
+[Timer]
+OnCalendar=*-*-01 06:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

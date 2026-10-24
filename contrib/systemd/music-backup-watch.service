@@ -1,0 +1,6 @@
+[Unit]
+Description=Say when the music backup has not run
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/music-backup watch

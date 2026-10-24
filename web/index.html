@@ -1,0 +1,732 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- The music backup at a glance, and everything it can do, a button each.
+     Served by "music-backup serve", which answers /api/status. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Music backup</title>
+<style>
+  :root {
+    --ground: #f5f3ee; --paper: #fffdf8; --ink: #1d1c1a; --soft: #5f5b54; --faint: #948e84;
+    --rule: rgba(29,28,26,.10);
+    --good: #2f7d4f; --good-wash: #e3f1e7;
+    --warn: #a86400; --warn-wash: #fbefd9;
+    --bad: #b3261e; --bad-wash: #fbe4e1;
+    --none: rgba(29,28,26,.08);
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground: #15161a; --paper: #1d1f24; --ink: #ecebe6; --soft: #b0ada5; --faint: #7d7a73;
+      --rule: rgba(255,255,255,.09);
+      --good: #5cc287; --good-wash: rgba(92,194,135,.12);
+      --warn: #f0a742; --warn-wash: rgba(240,167,66,.13);
+      --bad: #ff7b6e; --bad-wash: rgba(255,123,110,.13);
+      --none: rgba(255,255,255,.07);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--ground); color: var(--ink);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 920px; margin: 0 auto; padding: 28px 20px 64px; }
+  .top { display: flex; align-items: baseline; gap: 12px; color: var(--soft); font-size: .9rem; }
+  .top b { color: var(--ink); font-size: 1rem; }
+  .top .spacer { flex: 1; }
+  button { font: inherit; cursor: pointer; }
+  button:disabled { cursor: default; opacity: .45; }
+  button.link { border: 0; background: none; color: var(--soft); text-decoration: underline; text-underline-offset: 3px; padding: 0; }
+  button.act {
+    border: 1px solid var(--rule); background: var(--paper); color: var(--ink); border-radius: 8px;
+    padding: 6px 14px; font-weight: 600; font-size: .9rem; white-space: nowrap;
+  }
+  button.act:hover:not(:disabled) { border-color: var(--soft); }
+  button.act.main { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  button.act.danger { color: var(--bad); }
+  button.act.confirm { background: var(--bad); color: #fff; border-color: var(--bad); }
+
+  /* The verdict: the one thing to read. */
+  .verdict {
+    margin: 18px 0 8px; padding: 26px 28px; border-radius: 18px; background: var(--paper);
+    border-left: 8px solid var(--tone); box-shadow: 0 1px 0 var(--rule);
+  }
+  .verdict h1 { margin: 0; font-size: clamp(1.6rem, 3.6vw, 2.3rem); line-height: 1.15; letter-spacing: -.01em; }
+  .verdict h1 .mark { color: var(--tone); }
+  .verdict p { margin: 10px 0 0; color: var(--soft); font-size: 1.02rem; }
+  .verdict.good { --tone: var(--good); }
+  .verdict.warn { --tone: var(--warn); }
+  .verdict.bad { --tone: var(--bad); }
+  .verdict.busy { --tone: var(--soft); }
+
+  /* What is under way. */
+  .now { margin-top: 14px; padding: 16px 20px; border-radius: 12px; background: var(--paper); border: 1px solid var(--rule); }
+  .now .head { display: flex; gap: 12px; align-items: baseline; }
+  .now .head b { flex: 1; }
+  .now .step { color: var(--soft); margin-top: 2px; }
+  .bar { height: 4px; border-radius: 2px; background: var(--none); margin-top: 10px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--ink); transition: width .5s; }
+  .bar.unknown i { width: 30% !important; animation: slide 1.4s ease-in-out infinite; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+  .note { margin-top: 14px; padding: 12px 16px; border-radius: 12px; font-size: .95rem; }
+  .note.ok { background: var(--good-wash); color: var(--good); }
+  .note.bad { background: var(--bad-wash); color: var(--bad); white-space: pre-wrap; }
+
+  /* What to do: problems, each with its buttons. */
+  .todo { margin: 20px 0 0; display: grid; gap: 16px; }
+  .task { border-radius: 16px; padding: 22px 24px; }
+  .task.warn { background: linear-gradient(var(--warn-wash), var(--warn-wash)), var(--paper); --tone: var(--warn); }
+  .task.bad { background: linear-gradient(var(--bad-wash), var(--bad-wash)), var(--paper); --tone: var(--bad); }
+  .task h2 { margin: 0; font-size: 1.15rem; }
+  .task p { margin: 8px 0 0; color: var(--soft); }
+  .task .buttons { margin-top: 14px; display: flex; gap: 10px; flex-wrap: wrap; }
+  pre.error {
+    margin: 10px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--paper);
+    font: .82rem/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; color: var(--soft);
+  }
+  .file { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--rule); }
+  .file .path { font: .86rem var(--mono); overflow-wrap: anywhere; }
+  .file .kind { font-size: .78rem; font-weight: 700; color: var(--tone); text-transform: uppercase; letter-spacing: .04em; }
+
+  section { margin-top: 38px; }
+  section > h3 { margin: 0 0 6px; font-size: 1rem; color: var(--soft); font-weight: 650; }
+
+  /* Actions: a row each, saying what pressing it does. */
+  .action { display: grid; grid-template-columns: 1fr auto; gap: 4px 24px; align-items: center; padding: 14px 0; border-top: 1px solid var(--rule); }
+  .action:first-child { border-top: 0; }
+  .action b { font-weight: 650; }
+  .action p { margin: 2px 0 0; color: var(--soft); font-size: .92rem; }
+
+  /* Restore: what, from when, where to. */
+  .restore { padding: 4px 0 6px; }
+  .restore .q { font-weight: 650; margin: 16px 0 6px; }
+  .pathline input {
+    width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--rule);
+    background: var(--paper); color: var(--ink); font: .86rem var(--mono);
+  }
+  .crumbs { margin-top: 8px; font-size: .86rem; color: var(--soft); overflow-wrap: anywhere; }
+  .entries { margin-top: 6px; max-height: 260px; overflow: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); }
+  .entries button {
+    display: block; width: 100%; text-align: left; border: 0; border-top: 1px solid var(--rule); background: none;
+    color: var(--ink); padding: 6px 10px; font-size: .9rem; overflow-wrap: anywhere;
+  }
+  .entries button:first-child { border-top: 0; }
+  .entries button:hover { background: var(--ground); }
+  .entries .empty { padding: 8px 10px; color: var(--faint); font-size: .9rem; }
+  select {
+    padding: 7px 10px; border-radius: 8px; border: 1px solid var(--rule); background: var(--paper);
+    color: var(--ink); font: inherit; font-size: .92rem; max-width: 100%;
+  }
+  label.choice { display: flex; gap: 10px; align-items: baseline; margin: 6px 0; cursor: pointer; }
+  label.choice span { color: var(--soft); font-size: .92rem; }
+  label.choice b { font-weight: 600; color: var(--ink); }
+  .restore .go { margin: 16px 0 6px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .restore .go p { margin: 0; color: var(--soft); font-size: .92rem; overflow-wrap: anywhere; }
+
+  /* The nights: one mark each. */
+  .nights { display: grid; grid-template-columns: repeat(30, 1fr); gap: 4px; margin-top: 10px; }
+  .night { aspect-ratio: 1; border-radius: 4px; background: var(--none); }
+  .night.ok { background: var(--good); }
+  .night.flag { background: var(--warn); }
+  .night.bad { background: var(--bad); }
+  .night.today { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; color: var(--soft); font-size: .85rem; }
+  .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 0 40px; }
+  .fact { display: flex; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+  .fact span { color: var(--soft); }
+  .fact b { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin-top: 6px; }
+  th { text-align: left; color: var(--faint); font-size: .8rem; font-weight: 600; padding: 0 8px 8px 0; }
+  td { padding: 9px 8px 9px 0; border-top: 1px solid var(--rule); vertical-align: middle; }
+  td.result, td.when { font-weight: 650; white-space: nowrap; }
+  td.when { font-weight: 400; }
+  td.result.ok { color: var(--good); } td.result.flag { color: var(--warn); } td.result.bad { color: var(--bad); }
+  td.detail { color: var(--soft); overflow-wrap: anywhere; }
+  td.end { text-align: right; }
+  .tag { font-size: .78rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+  .tag.ok { color: var(--good); background: var(--good-wash); }
+  .tag.flag { color: var(--warn); background: var(--warn-wash); }
+  .muted { color: var(--faint); }
+  @media (max-width: 620px) {
+    .nights { grid-template-columns: repeat(15, 1fr); }
+    .verdict { padding: 20px; }
+    .task { padding: 18px; }
+    .hide-small { display: none; }
+    #where { display: none; }
+    .facts { grid-template-columns: 1fr; }
+    .action { grid-template-columns: 1fr; }
+    .action > button { justify-self: start; margin-top: 6px; }
+    td.when, td.end button.act { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="top"><b>Music backup</b><span id="where"></span><span class="spacer"></span>
+    <span id="checked"></span></div>
+  <div class="verdict" id="verdict"><h1>Loading…</h1></div>
+  <div id="now"></div>
+  <div id="note"></div>
+  <div class="todo" id="todo"></div>
+
+  <section><h3>Do something</h3>
+    <div id="actions"></div>
+  </section>
+
+  <section><h3>The last 60 nights</h3>
+    <div class="nights" id="nights"></div>
+    <div class="legend">
+      <span><i style="background:var(--good)"></i>backed up, all fine</span>
+      <span><i style="background:var(--warn)"></i>backed up, audio flagged</span>
+      <span><i style="background:var(--bad)"></i>no backup made</span>
+      <span><i style="background:var(--none)"></i>no run</span>
+    </div>
+  </section>
+
+  <section><h3>At a glance</h3><div class="facts" id="facts"></div></section>
+  <section><h3>Recent runs</h3><table id="runs"></table></section>
+  <section><h3>Snapshots kept</h3><table id="snapshots"></table></section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const DAY = 86400;
+// A nightly backup older than this is a warning; this much older, an alarm.
+const LATE = 1.5 * DAY, MISSING = 2.5 * DAY;
+
+const el = (tag, cls, text) => {
+  const made = document.createElement(tag);
+  if (cls) made.className = cls;
+  if (text !== undefined) made.textContent = text;
+  return made;
+};
+const ago = (seconds) => {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - seconds));
+  if (s < 90) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} minutes ago`;
+  if (s < 2 * DAY) return `${Math.round(s / 3600)} hours ago`;
+  return `${Math.round(s / DAY)} days ago`;
+};
+const when = (seconds) => {
+  const d = new Date(seconds * 1000), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const days = Math.round((new Date(d.toDateString()) - new Date(now.toDateString())) / 864e5);
+  if (days === 0) return `today ${time}`;
+  if (days === -1) return `${d.getHours() < 12 ? "last night" : "yesterday"} ${time}`;
+  if (days === 1) return `tomorrow ${time}`;
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" }) + ` ${time}`;
+};
+const snapWhen = (snap) => when(Date.parse(snap.time) / 1000);
+const bytes = (n) => {
+  if (n == null) return "–";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+  return `${n.toFixed(n < 10 && i ? 1 : 0)} ${units[i]}`;
+};
+
+let S = null;          // the last status
+let busy = false;      // something is under way
+let note = null;       // an error from the last button press
+let timer = null;
+
+async function post(path, body) {
+  const answer = await fetch(path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}),
+  });
+  const data = await answer.json().catch(() => ({}));
+  if (!answer.ok) throw new Error(data.error || `${answer.status}`);
+  return data;
+}
+
+// A button that does something; with confirm, the first press asks.
+// Which button asks to be pressed again, until when: kept across redraws.
+let armed = { key: "", until: 0 };
+
+function button(label, cls, run, confirm, always) {
+  const b = el("button", `act ${cls || ""}`, label);
+  b.type = "button";
+  b.disabled = busy && !always;
+  const key = `${label}|${confirm}`;
+  const show = (on) => { b.textContent = on ? confirm : label; b.classList.toggle("confirm", on); };
+  const isArmed = () => armed.key === key && Date.now() < armed.until;
+  if (confirm && isArmed()) {
+    show(true);
+    setTimeout(() => show(false), armed.until - Date.now());
+  }
+  b.addEventListener("click", async () => {
+    if (confirm && !isArmed()) {
+      armed = { key, until: Date.now() + 6000 };
+      show(true);
+      setTimeout(() => { if (!isArmed()) show(false); }, 6100);
+      return;
+    }
+    armed = { key: "", until: 0 };
+    b.disabled = true;
+    try {
+      await run();
+      note = null;
+    } catch (error) {
+      note = error.message;
+    }
+    await load();
+  });
+  return b;
+}
+
+// What needs a person, most urgent first; each with its buttons.
+function problems(s) {
+  const found = [];
+  const daily = s.history.filter((e) => e.job === "daily");
+  const lastDaily = daily[daily.length - 1];
+  const lastGood = [...daily].reverse().find((e) => e.result === "ok");
+  const quiet = Date.now() / 1000 - (lastGood ? lastGood.time : 0);
+  const backupNow = () => button("Back up now", "main", () => post("/api/jobs/daily"));
+  const unlock = () => button("Clear stale locks", "", () => post("/api/unlock"));
+
+  if (!lastGood || quiet > MISSING) {
+    found.push({
+      level: "bad",
+      title: lastGood ? `No backup for ${Math.floor(quiet / DAY)} days` : "No backup has been made yet",
+      why: lastGood
+        ? `The last good backup was ${when(lastGood.time)}. Is the nightly timer on ${s.machine} running, and the library mounted?`
+        : `${s.machine} has not recorded a good backup.`,
+      buttons: [backupNow()],
+    });
+  } else if (quiet > LATE) {
+    found.push({
+      level: "warn",
+      title: "Last night's backup did not run",
+      why: `The last good backup was ${when(lastGood.time)}. One missed night is no harm yet; two would be.`,
+      buttons: [backupNow()],
+    });
+  }
+  if (lastDaily && lastDaily.result === "skipped") {
+    found.push({
+      level: "bad",
+      title: "The library was not mounted",
+      why: `${s.library} was empty on ${s.machine}, so nothing was backed up: an empty folder would look like an emptied library. Mount it, then back up.`,
+      buttons: [backupNow()],
+    });
+  } else if (lastDaily && lastDaily.result === "failed") {
+    const locked = /lock/i.test(lastDaily.error || "");
+    found.push({
+      level: "bad",
+      title: `The backup ${when(lastDaily.time)} failed`,
+      why: locked
+        ? "The repository was locked, most likely by a run that was interrupted. Clear the stale lock, then back up."
+        : "The repository may have been unreachable or full. What restic said:",
+      error: lastDaily.error,
+      buttons: locked ? [unlock(), backupNow()] : [backupNow()],
+    });
+  }
+  const lastOf = (job) => [...s.history].reverse().find((e) => e.job === job);
+  const weekly = lastOf("weekly"), monthly = lastOf("monthly");
+  if (weekly && weekly.result === "failed") {
+    found.push({
+      level: "warn",
+      title: "Pruning old snapshots failed",
+      why: "Nothing is lost; the backup just keeps more than it needs. Most often a lock left by an interrupted run:",
+      error: weekly.error,
+      buttons: [unlock(), button("Prune again", "", () => post("/api/jobs/weekly"))],
+    });
+  }
+  if (monthly && monthly.result === "failed" && monthly.error && !/flagged/.test(monthly.error)) {
+    found.push({
+      level: "bad",
+      title: "The monthly check found a problem in the backup",
+      why: "Part of the backup in the repository did not read back correctly. Your library is fine. What restic said:",
+      error: monthly.error,
+      buttons: [button("Check again", "", () => post("/api/jobs/monthly"))],
+    });
+  }
+  const flagged = s.flagged || [];
+  if (flagged.length) {
+    const changed = flagged.filter((f) => f.kind === "changed").length;
+    const unreadable = flagged.length - changed;
+    const parts = [];
+    if (changed) parts.push(`${changed} track${changed > 1 ? "s" : ""} whose audio changed`);
+    if (unreadable) parts.push(`${unreadable} that cannot be read`);
+    found.push({
+      level: "warn",
+      title: parts.join(" and "),
+      why: "Replaced on purpose (a new rip, another edition)? Keep the new version. Not on purpose? Then it was damaged: put back the version from the last clean backup.",
+      files: flagged,
+      buttons: [],
+    });
+  }
+  return found;
+}
+
+const lastClean = (s) => (s.snapshots || []).find((x) => x.tags.includes("ok"));
+const short = (s, path) => path === s.library ? "the whole library" : path.slice(s.library.length + 1);
+
+function renderTasks(s, list) {
+  const todo = $("todo");
+  todo.replaceChildren();
+  const clean = lastClean(s);
+  for (const p of list) {
+    const task = el("div", `task ${p.level}`);
+    task.append(el("h2", "", p.title), el("p", "", p.why));
+    if (p.error) task.append(el("pre", "error", p.error));
+    if (p.buttons.length) {
+      const row = el("div", "buttons");
+      row.append(...p.buttons);
+      task.append(row);
+    }
+    for (const f of (p.files || []).slice(0, 50)) {
+      const file = el("div", "file");
+      file.append(el("div", "kind", f.kind === "changed" ? "Audio changed" : "Cannot be read"),
+                  el("div", "path", short(s, f.path)));
+      if (f.why) file.append(el("p", "", f.why));
+      const row = el("div", "buttons");
+      if (clean) {
+        row.append(button(`Put back the version from ${snapWhen(clean)}`, "", () =>
+          post("/api/restore", { path: f.path, snapshot: clean.id, into: "library" }), "Yes, replace this file"));
+      }
+      if (f.kind === "changed") {
+        row.append(button("Keep the new version", "", () => post("/api/accept", { path: f.path })));
+      }
+      file.append(row);
+      task.append(file);
+    }
+    if ((p.files || []).length > 50) task.append(el("p", "", `… and ${p.files.length - 50} more.`));
+    if ((p.files || []).some((f) => f.kind === "changed")) {
+      task.append(el("p", "", "Keeping a new version takes in the new audio of every changed track in that album's folder."));
+    }
+    todo.append(task);
+  }
+}
+
+// The actions: what each does, said before it is pressed.
+let restoreOpen = location.hash === "#restore";
+
+function renderActions(s) {
+  const rows = [
+    ["Back up now",
+     "Checks the audio of new and changed tracks, then uploads what changed to the repository. A few minutes when little changed. Runs by itself every night.",
+     button("Back up now", "main", () => post("/api/jobs/daily"))],
+    ["Check everything",
+     "Hashes the audio of every track again and reads 5% of the backup back from the repository, to catch silent damage on either side. Takes several hours. Runs by itself on the 1st of the month.",
+     button("Check everything", "", () => post("/api/jobs/monthly"))],
+    ["Prune old snapshots",
+     "Deletes snapshots beyond 7 daily, 8 weekly and 24 monthly, to free space in the repository. Your music is not touched. Runs by itself on Sundays.",
+     button("Prune", "", () => post("/api/jobs/weekly"))],
+    ["Restore files",
+     "Gets a track, an album or any folder back from a snapshot: next to the library to compare first, or back into it.",
+     null],
+    ["Clear stale locks",
+     "Only needed when a run was interrupted and restic says the repository is locked. Removes locks of runs that are gone, never one in use.",
+     button("Clear locks", "", () => post("/api/unlock"))],
+  ];
+  $("actions").replaceChildren(...rows.map(([title, what, b]) => {
+    const row = el("div", "action");
+    const text = el("div");
+    text.append(el("b", "", title), el("p", "", what));
+    if (!b) {
+      b = el("button", "act", restoreOpen ? "Close" : "Restore…");
+      b.type = "button";
+      b.addEventListener("click", () => { restoreOpen = !restoreOpen; render(S); });
+    }
+    row.append(text, b);
+    if (title === "Restore files") row.id = "restore-row";
+    return row;
+  }));
+  // The panel sits under its row, and is kept as it is across refreshes.
+  let panel = $("restore");
+  if (!restoreOpen) { if (panel) panel.remove(); return; }
+  if (!panel) { panel = restorePanel(s); browse(pick.path); }
+  $("restore-row").after(panel);
+  updateRestore();
+}
+
+const pick = { path: "", snapshot: "", into: "folder" };
+let browsed = null;
+
+function restorePanel(s) {
+  const panel = el("div", "restore");
+  panel.id = "restore";
+  if (!pick.path) pick.path = s.library;
+
+  panel.append(el("div", "q", "1. What to restore"));
+  const line = el("div", "pathline");
+  const input = el("input");
+  input.id = "rpath";
+  input.value = pick.path;
+  input.spellcheck = false;
+  input.title = "Or type a path, also one no longer in the library";
+  input.addEventListener("change", () => { pick.path = input.value.trim().replace(/\/+$/, ""); browse(pick.path); });
+  line.append(input);
+  panel.append(line, el("div", "crumbs"), el("div", "entries"));
+
+  panel.append(el("div", "q", "2. From which snapshot"));
+  const select = el("select");
+  select.id = "rsnap";
+  select.addEventListener("change", () => { pick.snapshot = select.value; updateRestore(); });
+  panel.append(select);
+
+  panel.append(el("div", "q", "3. Where to put it"));
+  for (const [value, title, what] of [
+    ["folder", "Next to the library", `into ${s.restoreDir}, keeping the folder structure. Nothing in the library changes; compare, then move what you want.`],
+    ["library", "Back into the library", "replacing the files there with the snapshot's version. Files that are not in the snapshot stay as they are."],
+  ]) {
+    const label = el("label", "choice");
+    const radio = el("input");
+    radio.type = "radio"; radio.name = "into"; radio.value = value; radio.checked = pick.into === value;
+    radio.addEventListener("change", () => { pick.into = value; updateRestore(); });
+    const span = el("span");
+    span.append(el("b", "", title), document.createTextNode(" – " + what));
+    label.append(radio, span);
+    panel.append(label);
+  }
+  panel.append(el("div", "go"));
+  return panel;
+}
+
+async function browse(path) {
+  try {
+    const answer = await fetch(`/api/browse?path=${encodeURIComponent(path)}`);
+    browsed = await answer.json();
+    pick.path = browsed.path;
+  } catch { browsed = null; }
+  const input = $("rpath");
+  if (input) input.value = pick.path;
+  drawBrowser();
+  updateRestore();
+}
+
+function drawBrowser() {
+  const panel = $("restore");
+  if (!panel || !browsed) return;
+  const lib = S.library;
+  const dir = browsed.exists && !browsed.isDir ? browsed.path.replace(/\/[^/]+$/, "") : browsed.path;
+  const crumbs = panel.querySelector(".crumbs");
+  crumbs.replaceChildren();
+  const go = (label, path) => {
+    const b = el("button", "link", label); b.type = "button";
+    b.addEventListener("click", () => browse(path));
+    return b;
+  };
+  crumbs.append(go("Library", lib));
+  const parts = dir === lib ? [] : dir.slice(lib.length + 1).split("/");
+  parts.forEach((part, i) => crumbs.append(document.createTextNode(" / "), go(part, lib + "/" + parts.slice(0, i + 1).join("/"))));
+  if (!browsed.exists) crumbs.append(el("span", "", " – not in the library now; a snapshot that has it can still bring it back"));
+
+  const entries = panel.querySelector(".entries");
+  entries.replaceChildren();
+  if (!browsed.entries.length) entries.append(el("div", "empty", browsed.exists ? "No folders or tracks in here." : "–"));
+  for (const e of browsed.entries) {
+    const b = el("button", "", (e.dir ? "▸ " : "♪ ") + e.name);
+    b.type = "button";
+    if (dir + "/" + e.name === pick.path) b.style.fontWeight = "650";
+    b.addEventListener("click", () => browse(dir + "/" + e.name));
+    entries.append(b);
+  }
+}
+
+function updateRestore() {
+  const panel = $("restore");
+  if (!panel) return;
+  const s = S;
+  const select = $("rsnap");
+  const ids = (s.snapshots || []).map((x) => x.id).join();
+  if (select.dataset.ids !== ids) {
+    select.dataset.ids = ids;
+    select.replaceChildren(...(s.snapshots || []).map((snap) => {
+      const opt = el("option", "", `${snapWhen(snap)}${snap.tags.includes("ok") ? "" : " – audio not clean"}`);
+      opt.value = snap.id;
+      return opt;
+    }));
+  }
+  if (!(s.snapshots || []).some((x) => x.id === pick.snapshot)) pick.snapshot = (lastClean(s) || (s.snapshots || [])[0] || {}).id || "";
+  select.value = pick.snapshot;
+
+  const go = panel.querySelector(".go");
+  go.replaceChildren();
+  const snap = (s.snapshots || []).find((x) => x.id === pick.snapshot);
+  if (!snap) { go.append(el("p", "", "There is no snapshot to restore from.")); return; }
+  const isFile = browsed && browsed.exists && !browsed.isDir;
+  const whole = pick.path === s.library;
+  const what = whole ? "the whole library" : isFile ? "this track" : "this folder";
+  let b, where;
+  if (pick.into === "library") {
+    b = button(`Restore ${what} into the library`, "danger", () =>
+      post("/api/restore", { path: pick.path, snapshot: snap.id, into: "library" }),
+      whole ? "Yes, replace the whole library" : "Yes, replace the files");
+    where = "back into the library, replacing what is there";
+  } else {
+    b = button(`Restore ${what} next to the library`, "main", () =>
+      post("/api/restore", { path: pick.path, snapshot: snap.id, into: "folder" }));
+    where = `into ${s.restoreDir}${pick.path}`;
+  }
+  go.append(b, el("p", "", `${short(s, pick.path)}, as it was ${snapWhen(snap)}, ${where}.`));
+}
+
+function renderNow(s) {
+  const box = $("now");
+  box.replaceChildren();
+  const r = s.running;
+  if (!r) return;
+  const now = el("div", "now");
+  const head = el("div", "head");
+  head.append(el("b", "", r.title), el("span", "muted", `started ${ago(r.started)}`),
+    button("Stop", "", () => post("/api/stop"), "Yes, stop it", true));
+  const step = el("div", "step", r.step + (r.detail ? ` · ${r.detail}` : ""));
+  const bar = el("div", r.percent >= 0 ? "bar" : "bar unknown");
+  const fill = el("i"); fill.style.width = `${Math.max(0, r.percent)}%`;
+  bar.append(fill);
+  now.append(head, step, bar);
+  box.append(now);
+}
+
+function renderNote(s) {
+  const box = $("note");
+  box.replaceChildren();
+  if (note) { box.append(el("div", "note bad", note)); return; }
+  // What the last action from here did, for a while after.
+  const last = [...s.history].reverse()[0];
+  if (!s.running && last && !["daily", "weekly", "monthly"].includes(last.job) && Date.now() / 1000 - last.time < 15 * 60) {
+    const text = last.result === "ok" ? `Done: ${last.detail || names[last.job] || last.job}.`
+      : last.result === "stopped" ? `Stopped: ${names[last.job] || last.job}.`
+      : `Failed: ${last.error || last.job}`;
+    box.append(el("div", `note ${last.result === "ok" ? "ok" : "bad"}`, text));
+  }
+}
+
+function nightOf(entries) {
+  if (!entries.length) return "";
+  if (entries.some((e) => e.result === "ok" && ((e.checksums || {}).changed || (e.checksums || {}).unreadable))) return "flag";
+  if (entries.some((e) => e.result === "ok")) return "ok";
+  return "bad";
+}
+
+const names = {
+  daily: "Nightly backup", weekly: "Pruning", monthly: "Full check", restore: "Restore",
+  accept: "New audio kept", "mark-clean": "Marked clean", unlock: "Locks cleared",
+};
+
+function render(s) {
+  S = s;
+  busy = !!s.running;
+  const list = problems(s);
+  const daily = s.history.filter((e) => e.job === "daily");
+  const lastGood = [...daily].reverse().find((e) => e.result === "ok");
+  const level = list.some((p) => p.level === "bad") ? "bad" : list.length ? "warn" : "good";
+  const verdict = $("verdict");
+  verdict.className = `verdict ${level}`;
+  verdict.replaceChildren();
+  const h1 = el("h1");
+  if (level === "good") {
+    h1.append(el("span", "mark", "All good. "), document.createTextNode("Nothing to do."));
+  } else {
+    h1.append(el("span", "mark", level === "bad" ? "Needs you. " : "Have a look. "),
+              document.createTextNode(list.length === 1 ? list[0].title + "." : `${list.length} things to see to, below.`));
+  }
+  const facts = [];
+  if (lastGood) facts.push(`Last backup ${when(lastGood.time)}`);
+  if (s.next && s.next.daily) facts.push(`next ${when(s.next.daily)}`);
+  verdict.append(h1, el("p", "", facts.join(" · ")));
+  renderNow(s);
+  renderNote(s);
+  renderTasks(s, list);
+  renderActions(s);
+
+  const nights = $("nights");
+  nights.replaceChildren();
+  const noon = new Date(); noon.setHours(12, 0, 0, 0);
+  if (Date.now() < noon) noon.setDate(noon.getDate() - 1);
+  for (let back = 59; back >= 0; back--) {
+    const end = noon.getTime() / 1000 + DAY - back * DAY, start = end - DAY;
+    const entries = daily.filter((e) => e.time >= start && e.time < end);
+    const cell = el("div", `night ${nightOf(entries)}${back === 0 ? " today" : ""}`);
+    const label = new Date(start * 1000 + DAY * 500).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+    cell.title = entries.length ? `${label}: ${entries.map((e) => e.result + (e.backup && e.backup.added ? `, added ${e.backup.added}` : "")).join("; ")}` : `${label}: no run`;
+    nights.append(cell);
+  }
+
+  const sums = (lastGood && lastGood.checksums) || {};
+  const snaps = s.snapshots || [];
+  const rows = [
+    ["Tracks watched", sums.files != null ? sums.files.toLocaleString() : "–"],
+    ["Library size", snaps[0] ? bytes(snaps[0].bytes) : "–"],
+    ["Snapshots kept", snaps.length ? `${snaps.length}, oldest ${snapWhen(snaps[snaps.length - 1])}` : "–"],
+    ["Last backup added", lastGood && lastGood.backup ? lastGood.backup.added || "–" : "–"],
+    ["Backup made by", s.machine],
+    ["Next pruning", s.next && s.next.weekly ? when(s.next.weekly) : "–"],
+    ["Next full check", s.next && s.next.monthly ? when(s.next.monthly) : "–"],
+    ["Snapshots listed", s.snapshotsListed.time ? when(s.snapshotsListed.time) : "–"],
+  ];
+  $("facts").replaceChildren(...rows.map(([k, v]) => { const f = el("div", "fact"); f.append(el("span", "", k), el("b", "", v)); return f; }));
+
+  const runs = $("runs");
+  runs.replaceChildren();
+  const head = el("tr"); ["When", "What", "Result", ""].forEach((t, i) => head.append(el("th", i === 3 ? "hide-small" : "", t)));
+  runs.append(head);
+  for (const e of [...s.history].reverse().slice(0, 14)) {
+    const c = e.checksums || {};
+    const flagged = (c.changed || 0) + (c.unreadable || 0);
+    const cls = e.result === "stopped" ? "flag" : e.result !== "ok" ? "bad" : flagged ? "flag" : "ok";
+    const word = e.result === "skipped" ? "not run" : e.result === "stopped" ? "stopped" : e.result !== "ok" ? "failed" : flagged ? `${flagged} flagged` : "fine";
+    const detail = e.detail ? e.detail
+                 : e.backup && e.backup.added ? `added ${e.backup.added}${e.backup.took ? ` in ${e.backup.took}` : ""}`
+                 : c.files != null ? `${c.files.toLocaleString()} tracks checked` : e.error ? e.error.split("\n").pop() : "";
+    const tr = el("tr");
+    tr.append(el("td", "when", when(e.time)), el("td", "", names[e.job] || e.job), el("td", `result ${cls}`, word), el("td", "detail hide-small", detail));
+    runs.append(tr);
+  }
+  if (!s.history.length) runs.append(Object.assign(el("tr"), { innerHTML: '<td class="muted">No runs recorded yet.</td>' }));
+
+  const table = $("snapshots");
+  table.replaceChildren();
+  const shead = el("tr"); ["Made", "", "Size", "Added", ""].forEach((t, i) => shead.append(el("th", i === 2 ? "hide-small" : "", t)));
+  table.append(shead);
+  for (const snap of snaps.slice(0, 12)) {
+    const tr = el("tr");
+    const ok = snap.tags.includes("ok");
+    const tag = ok ? el("span", "tag ok", "clean")
+      : snap.tags.includes("audio-changed") ? el("span", "tag flag", "audio flagged")
+      : el("span", "tag flag", "unchecked");
+    const tagCell = el("td"); tagCell.append(tag);
+    const end = el("td", "end");
+    if (!ok) {
+      const b = button("Mark clean", "", () => post(`/api/snapshots/${snap.id}/clean`));
+      b.title = "The flagged audio was fine after all: count this snapshot as clean, so restores offer it first.";
+      end.append(b);
+    }
+    tr.append(el("td", "when", snapWhen(snap)), tagCell, el("td", "hide-small", bytes(snap.bytes)), el("td", "", bytes(snap.added)), end);
+    table.append(tr);
+  }
+  if (snaps.length > 12) table.append(Object.assign(el("tr"), { innerHTML: `<td class="muted" colspan="5">and ${snaps.length - 12} older</td>` }));
+  if (s.snapshotsListed.error) {
+    const tr = el("tr"), td = el("td", "muted", `The snapshots could not be listed ${when(s.snapshotsListed.time)}: ${s.snapshotsListed.error}`);
+    td.colSpan = 5; tr.append(td); table.append(tr);
+  }
+
+  $("where").textContent = `· ${s.library} on ${s.machine}`;
+  $("checked").textContent = `updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+async function load() {
+  clearTimeout(timer);
+  try {
+    const answer = await fetch("/api/status", { cache: "no-store" });
+    if (!answer.ok) throw new Error(`${answer.status}`);
+    render(await answer.json());
+  } catch (error) {
+    const verdict = $("verdict");
+    verdict.className = "verdict bad";
+    verdict.replaceChildren(el("h1", "", "The backup machine does not answer."),
+      el("p", "", `Is music-backup serve running there? (${error.message})`));
+  }
+  // Quick while something runs, slow otherwise.
+  timer = setTimeout(load, busy ? 2000 : 60000);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+load();
+</script>
+</body>
+</html>
