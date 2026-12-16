@@ -15,7 +15,7 @@ type Config struct {
 	Checksums  string // the audio checksum list
 	Repository string // restic repository
 	Ntfy       string // ntfy topic URL
-	NtfyToken  string // from ntfy-token beside the config
+	NtfyToken  string // from NTFY_TOKEN_FILE, or ntfy-token beside the config
 	StampHost  string // where a good run leaves its time, for "watch"
 	StampFile  string // relative to that host's home
 	Listen     string // the web UI
@@ -94,7 +94,7 @@ func loadConfig() *Config {
 		port := c.Listen[strings.LastIndex(c.Listen, ":")+1:]
 		c.PageURL = "http://" + host + ":" + port + "/"
 	}
-	if token, err := os.ReadFile(filepath.Join(dir, "ntfy-token")); err == nil {
+	if token, err := os.ReadFile(get("NTFY_TOKEN_FILE", filepath.Join(dir, "ntfy-token"))); err == nil {
 		c.NtfyToken = strings.TrimSpace(string(token))
 	}
 	os.MkdirAll(c.StateDir, 0o755)

@@ -5,9 +5,14 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"os"
+	"strings"
 )
+
+//go:embed VERSION
+var version string
 
 const usage = `usage: music-backup COMMAND
 
@@ -18,6 +23,7 @@ const usage = `usage: music-backup COMMAND
   watch          on another machine: say when no good backup came for two days
   checksums update|verify [-j N] [--accept] LIST FOLDER
                  the audio checksums on their own
+  version        print the version
 
 Settings: ~/.config/music-backup/config (KEY=value), the ntfy token in
 ~/.config/music-backup/ntfy-token.`
@@ -37,7 +43,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
-	switch cmd := os.Args[1]; cmd {
+	cmd := os.Args[1]
+	if cmd != "checksums" && len(os.Args) > 2 {
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
+	}
+	switch cmd {
 	case "daily", "weekly", "monthly":
 		os.Exit(cmdJob(configFor("MUSIC", "RESTIC_REPOSITORY"), cmd))
 	case "serve":
@@ -46,6 +57,8 @@ func main() {
 		os.Exit(cmdWatch(configFor("NTFY")))
 	case "checksums":
 		os.Exit(cmdChecksums(os.Args[2:]))
+	case "version", "--version":
+		fmt.Println(strings.TrimSpace(version))
 	case "-h", "--help", "help":
 		fmt.Println(usage)
 	default:
