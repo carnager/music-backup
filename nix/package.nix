@@ -30,9 +30,12 @@ buildGoModule {
   ];
 
   nativeBuildInputs = [ makeWrapper ];
+  nativeCheckInputs = [
+    restic
+    ffmpeg-headless
+  ];
 
-  # restic, ffmpeg and ssh are run as programs. systemctl, which the page
-  # starts jobs with, comes from the system: it must match its systemd.
+  # Optional systemctl timer discovery uses the host systemctl.
   postInstall = ''
     wrapProgram $out/bin/music-backup \
       --suffix PATH : ${

@@ -48,6 +48,19 @@
   button.act.danger { color: var(--bad); }
   button.act.confirm { background: var(--bad); color: #fff; border-color: var(--bad); }
 
+  .top { flex-wrap: wrap; }
+  #where { min-width: 0; overflow-wrap: anywhere; }
+  #settings { margin: 14px 0; padding: 18px 22px; background: var(--paper); border: 1px solid var(--rule); border-radius: 14px; }
+  #settings h2 { font-size: 1.15rem; margin: 0; }
+  #settings p { font-size: .88rem; color: var(--soft); margin: 4px 0 0; }
+  #settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 20px 36px; margin-top: 20px; }
+  #settings h3 { font-size: .92rem; margin: 0; }
+  #settings dl { margin: 4px 0 0; font-size: .88rem; }
+  #settings dl div { display: grid; grid-template-columns: 39% minmax(0, 1fr); gap: 10px; padding: 6px 0; border-top: 1px solid var(--rule); }
+  #settings dt { color: var(--soft); }
+  #settings dd { margin: 0; overflow-wrap: anywhere; text-align: right; font-weight: 550; font-variant-numeric: tabular-nums; }
+  #settings .attention { color: var(--warn); }
+
   /* The verdict: the one thing to read. */
   .verdict {
     margin: 18px 0 8px; padding: 26px 28px; border-radius: 18px; background: var(--paper);
@@ -167,7 +180,14 @@
 <body>
 <main>
   <div class="top"><b>Music backup</b><span id="where"></span><span class="spacer"></span>
-    <span id="checked"></span></div>
+    <span id="checked"></span>
+    <button class="act" id="toggle-settings" aria-controls="settings" aria-expanded="false">Settings</button>
+  </div>
+  <div id="settings" hidden>
+    <h2>Active settings</h2>
+    <p>Read only. Restart the service after changing its configuration.</p>
+    <div id="settings-grid"></div>
+  </div>
   <div class="verdict" id="verdict"><h1>Loading…</h1></div>
   <div id="now"></div>
   <div id="note"></div>
@@ -293,7 +313,7 @@ function problems(s) {
       level: "bad",
       title: lastGood ? `No backup for ${Math.floor(quiet / DAY)} days` : "No backup has been made yet",
       why: lastGood
-        ? `The last good backup was ${when(lastGood.time)}. Is the nightly timer on ${s.machine} running, and the library mounted?`
+        ? `The last good backup was ${when(lastGood.time)}. Check the backup schedule on ${s.machine} and make sure the library is mounted.`
         : `${s.machine} has not recorded a good backup.`,
       buttons: [backupNow()],
     });
@@ -319,7 +339,7 @@ function problems(s) {
       title: `The backup ${when(lastDaily.time)} failed`,
       why: locked
         ? "The repository was locked, most likely by a run that was interrupted. Clear the stale lock, then back up."
-        : "The repository may have been unreachable or full. What restic said:",
+        : "Details from the backup job",
       error: lastDaily.error,
       buttons: locked ? [unlock(), backupNow()] : [backupNow()],
     });
@@ -408,13 +428,13 @@ let restoreOpen = location.hash === "#restore";
 function renderActions(s) {
   const rows = [
     ["Back up now",
-     "Checks the audio of new and changed tracks, then uploads what changed to the repository. A few minutes when little changed. Runs by itself every night.",
+     "Checks the audio of new and changed tracks, then uploads what changed to the repository. A few minutes when little changed.",
      button("Back up now", "main", () => post("/api/jobs/daily"))],
     ["Check everything",
-     "Hashes the audio of every track again and reads 5% of the backup back from the repository, to catch silent damage on either side. Takes several hours. Runs by itself on the 1st of the month.",
+     `Hashes every track again and reads ${s.policy.checkPercent}% of the repository to check for damage. This can take several hours.`,
      button("Check everything", "", () => post("/api/jobs/monthly"))],
     ["Prune old snapshots",
-     "Deletes snapshots beyond 7 daily, 8 weekly and 24 monthly, to free space in the repository. Your music is not touched. Runs by itself on Sundays.",
+     `Keeps ${s.policy.daily} daily, ${s.policy.weekly} weekly and ${s.policy.monthly} monthly snapshots for this instance. Legacy snapshots are left alone.`,
      button("Prune", "", () => post("/api/jobs/weekly"))],
     ["Restore files",
      "Gets a track, an album or any folder back from a snapshot: next to the library to compare first, or back into it.",
@@ -609,7 +629,60 @@ const names = {
   accept: "New audio kept", "mark-clean": "Marked clean", unlock: "Locks cleared",
 };
 
+$("toggle-settings").addEventListener("click", () => {
+  const panel = $("settings");
+  panel.hidden = !panel.hidden;
+  $("toggle-settings").setAttribute("aria-expanded", String(!panel.hidden));
+  $("toggle-settings").textContent = panel.hidden ? "Settings" : "Close settings";
+});
+
+function renderSettings(s) {
+  const cfg = s.settings, policy = s.policy, tools = cfg.versions;
+  const listed = s.snapshotsListed;
+  const schedule = s.schedule === "builtin" ? [
+    ["Scheduler", "Built in"], ["Server time", cfg.zone],
+    ["Backup", `Daily at ${cfg.times.daily}`],
+    ["Pruning", `Sunday at ${cfg.times.weekly}`],
+    ["Full check", `First of month at ${cfg.times.monthly}`],
+  ] : [["Scheduler", "External"], ["Server time", cfg.zone]];
+  const groups = [
+    ["Collection", [
+      ["Instance", s.instance], ["Music", s.library], ["Checksums", s.checksums],
+      ["State and logs", cfg.stateDir], ["Restore folder", s.restoreDir],
+      ["Required mount", s.requiredMount || "None"],
+    ]],
+    ["Repository", [
+      ["Destination", s.repository],
+      ["Password", cfg.passwordSource, cfg.passwordSource === "No password"],
+      ["Last listing", listed.error ? "Failed" : listed.time ? `Successful · ${when(listed.time)}` : "Pending", !!listed.error],
+      ["Retention", `${policy.daily} daily, ${policy.weekly} weekly, ${policy.monthly} monthly`],
+      ["Data verified", `${policy.checkPercent}% per full check`],
+      ["Missing paths allowed", `${policy.maxMissing}%`],
+    ]],
+    ["Schedule and alerts", [
+      ...schedule, ["Notifications", cfg.notifications ? "ntfy" : "Off"],
+      ["Remote timestamp", cfg.watcher ? "Enabled" : "Off"],
+    ]],
+    ["Runtime", [
+      ["Music backup", tools.app], ["Listening on", cfg.listen],
+      ["Hash workers", policy.workers], ["Restic", tools.restic, tools.restic === "Unavailable"],
+      ["FFmpeg", tools.ffmpeg, tools.ffmpeg === "Unavailable"], ["SSH", tools.ssh],
+    ]],
+  ];
+  $("settings-grid").replaceChildren(...groups.map(([heading, rows]) => {
+    const group = el("div"), list = el("dl");
+    for (const [label, value, warning] of rows) {
+      const row = el("div");
+      row.append(el("dt", "", label), el("dd", warning ? "attention" : "", value));
+      list.append(row);
+    }
+    group.append(el("h3", "", heading), list);
+    return group;
+  }));
+}
+
 function render(s) {
+  renderSettings(s);
   S = s;
   busy = !!s.running;
   const list = problems(s);
@@ -656,6 +729,7 @@ function render(s) {
     ["Snapshots kept", snaps.length ? `${snaps.length}, oldest ${snapWhen(snaps[snaps.length - 1])}` : "–"],
     ["Last backup added", lastGood && lastGood.backup ? lastGood.backup.added || "–" : "–"],
     ["Backup made by", s.machine],
+    ["Next backup", s.next && s.next.daily ? when(s.next.daily) : "–"],
     ["Next pruning", s.next && s.next.weekly ? when(s.next.weekly) : "–"],
     ["Next full check", s.next && s.next.monthly ? when(s.next.monthly) : "–"],
     ["Snapshots listed", s.snapshotsListed.time ? when(s.snapshotsListed.time) : "–"],
@@ -706,7 +780,7 @@ function render(s) {
     td.colSpan = 5; tr.append(td); table.append(tr);
   }
 
-  $("where").textContent = `· ${s.library} on ${s.machine}`;
+  $("where").textContent = `· ${s.instance} · ${s.library} on ${s.machine}`;
   $("checked").textContent = `updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
 }
 

@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// The scheduled jobs, run by systemd timers or from the page:
+// The scheduled jobs, shared by the CLI, scheduler and page:
 //
 //	daily    new and changed tracks' audio checked, then the backup
 //	weekly   old snapshots pruned: 7 daily, 8 weekly, 24 monthly
@@ -35,6 +35,13 @@ func cmdJob(c *Config, job string) int {
 	ctx, stop := signalContext()
 	defer stop()
 	p := newProgress(c, job, jobTitles[job])
+	ctx, cancel := p.cancellable(ctx)
+	defer cancel()
+	return c.runJob(ctx, job, p)
+}
+
+func (c *Config) runJob(ctx context.Context, job string, p *Progress) int {
+	var err error
 	e := Entry{Job: job}
 	switch job {
 	case "daily":
@@ -55,8 +62,10 @@ func cmdJob(c *Config, job string) int {
 		e.Result = "ok"
 	}
 	record(c, e)
-	p.Step("Listing the snapshots")
-	c.refreshSnapshots(context.Background())
+	if ctx.Err() == nil {
+		p.Step("Listing the snapshots")
+		c.refreshSnapshots(ctx)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "music-backup:", err)
 	}
@@ -80,12 +89,16 @@ func (c *Config) libraryPresent() bool {
 }
 
 func (c *Config) daily(ctx context.Context, p *Progress, e *Entry) error {
+	if err := c.checkMount(); err != nil {
+		c.notify("Music: mount check failed", err.Error(), "high")
+		return err
+	}
 	if !c.libraryPresent() {
 		return errSkipped
 	}
 	p.Step("Checking the audio of new and changed tracks")
 	tag := "ok"
-	sums, flags, report, err := checkAudio(ctx, c.Checksums, c.Music, checkOptions{Workers: 2, Progress: func(done, total int) {
+	sums, flags, report, err := checkAudio(ctx, c.Checksums, c.Music, checkOptions{Workers: c.Policy.Workers, MaxMissing: &c.Policy.MaxMissing, Progress: func(done, total int) {
 		p.Update(fmt.Sprintf("%s of %s tracks", thousands(int64(done)), thousands(int64(total))), done*100/max(total, 1))
 	}})
 	if ctx.Err() != nil {
@@ -93,8 +106,8 @@ func (c *Config) daily(ctx context.Context, p *Progress, e *Entry) error {
 	}
 	if err != nil {
 		os.WriteFile(c.state("checksums.log"), []byte(err.Error()+"\n"), 0o644)
-		tag = "unchecked"
-		c.notify("Music: checksums failed", "The audio was not checked; the backup runs anyway. "+err.Error(), "high")
+		c.notify("Music: backup stopped", err.Error(), "high")
+		return err
 	} else {
 		os.WriteFile(c.state("checksums.log"), []byte(report), 0o644)
 		e.Checksums, e.Flagged = &sums, capFlags(flags)
@@ -105,6 +118,10 @@ func (c *Config) daily(ctx context.Context, p *Progress, e *Entry) error {
 		}
 	}
 
+	if err := c.checkMount(); err != nil {
+		c.notify("Music: mount check failed", err.Error(), "high")
+		return err
+	}
 	p.Step("Uploading the changes to the repository")
 	b, err := c.backup(ctx, p, tag, []string{c.Music, filepath.Dir(c.Checksums)})
 	e.Backup = b
@@ -145,7 +162,8 @@ func (c *Config) weekly(ctx context.Context, p *Progress) error {
 	p.Step("Deleting snapshots no longer kept")
 	// Grouped by what is backed up, not by which machine did: one history.
 	_, err := c.restic(ctx, "prune.log", []string{"forget", "--group-by", "paths",
-		"--keep-daily", "7", "--keep-weekly", "8", "--keep-monthly", "24", "--prune"}, nil)
+		"--host", "music-library", "--tag", c.instanceTag(), "--path", c.Music, "--path", filepath.Dir(c.Checksums),
+		"--keep-daily", strconv.Itoa(c.Policy.Daily), "--keep-weekly", strconv.Itoa(c.Policy.Weekly), "--keep-monthly", strconv.Itoa(c.Policy.Monthly), "--prune"}, nil)
 	if err != nil && ctx.Err() == nil {
 		c.notify("Music backup: pruning failed", err.Error(), "high")
 	}
@@ -153,12 +171,16 @@ func (c *Config) weekly(ctx context.Context, p *Progress) error {
 }
 
 func (c *Config) monthly(ctx context.Context, p *Progress, e *Entry) error {
+	if err := c.checkMount(); err != nil {
+		c.notify("Music: mount check failed", err.Error(), "high")
+		return err
+	}
 	if !c.libraryPresent() {
 		return errSkipped
 	}
 	var failed []string
 	p.Step("Checking the audio of every track")
-	sums, flags, report, err := checkAudio(ctx, c.Checksums, c.Music, checkOptions{Verify: true, Workers: 2, Progress: func(done, total int) {
+	sums, flags, report, err := checkAudio(ctx, c.Checksums, c.Music, checkOptions{Verify: true, Workers: c.Policy.Workers, MaxMissing: &c.Policy.MaxMissing, Progress: func(done, total int) {
 		p.Update(fmt.Sprintf("%s of %s tracks", thousands(int64(done)), thousands(int64(total))), done*100/max(total, 1))
 	}})
 	if ctx.Err() != nil {
@@ -175,8 +197,9 @@ func (c *Config) monthly(ctx context.Context, p *Progress, e *Entry) error {
 			failed = append(failed, fmt.Sprintf("%d track(s) flagged", len(flags)))
 		}
 	}
-	p.Step("Reading 5% of the backup back")
-	if _, err := c.restic(ctx, "check.log", []string{"check", "--read-data-subset=5%"}, nil); err != nil {
+	percent := strconv.Itoa(c.Policy.CheckPercent) + "%"
+	p.Step("Reading " + percent + " of the repository")
+	if _, err := c.restic(ctx, "check.log", []string{"check", "--read-data-subset=" + percent}, nil); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -211,6 +234,9 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 
 // notify sends to ntfy; when it cannot be reached, says so in the journal.
 func (c *Config) notify(title, message, priority string) {
+	if c.Instance != "default" {
+		title = "[" + c.Instance + "] " + title
+	}
 	if c.Ntfy == "" {
 		fmt.Fprintf(os.Stderr, "music-backup: %s: %s\n", title, message)
 		return

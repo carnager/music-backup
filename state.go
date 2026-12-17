@@ -3,8 +3,10 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/signal"
 	"strings"
@@ -46,6 +48,7 @@ func (l *Lock) Release() {
 
 // Running is what is being done now.
 type Running struct {
+	ID      string `json:"id"`
 	Job     string `json:"job"`
 	Title   string `json:"title"`
 	Step    string `json:"step"`
@@ -59,6 +62,8 @@ type Running struct {
 func running(c *Config) *Running {
 	if l, err := lock(c, false); err == nil {
 		l.Release()
+		return nil
+	} else if !errors.Is(err, errBusy) {
 		return nil
 	}
 	var r Running
@@ -78,9 +83,46 @@ type Progress struct {
 }
 
 func newProgress(c *Config, job, title string) *Progress {
-	p := &Progress{c: c, r: Running{Job: job, Title: title, Percent: -1, Started: time.Now().Unix(), PID: os.Getpid()}}
+	p := &Progress{c: c, r: Running{ID: rand.Text(), Job: job, Title: title, Percent: -1, Started: time.Now().Unix(), PID: os.Getpid()}}
 	p.write()
 	return p
+}
+
+// A stop request targets a single run, never a PID that could be reused or
+// belong to the long-lived web server. Both processes share the state dir.
+func (c *Config) requestStop() (*Running, error) {
+	r := running(c)
+	if r == nil {
+		return nil, fmt.Errorf("nothing is running")
+	}
+	if r.ID == "" {
+		return nil, fmt.Errorf("job is starting or does not support stop")
+	}
+	if err := os.WriteFile(c.state("stop"), []byte(r.ID), 0600); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+func (p *Progress) cancellable(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	id := p.r.ID
+	go func() {
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if data, err := os.ReadFile(p.c.state("stop")); err == nil && string(data) == id {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ctx, cancel
 }
 
 func (p *Progress) write() {
@@ -142,8 +184,24 @@ func history(c *Config) []json.RawMessage {
 	return all
 }
 
+func recordAction(c *Config, ctx context.Context, job, detail string, err error) Entry {
+	e := Entry{Job: job, Detail: detail, Result: "ok", Time: time.Now().Unix()}
+	switch {
+	case ctx.Err() != nil:
+		e.Result = "stopped"
+	case err != nil:
+		e.Result, e.Error = "failed", err.Error()
+	}
+	if job != "refresh" {
+		record(c, e)
+	}
+	return e
+}
+
 func record(c *Config, e Entry) {
-	e.Time = time.Now().Unix()
+	if e.Time == 0 {
+		e.Time = time.Now().Unix()
+	}
 	data, _ := json.Marshal(e)
 	all := append(history(c), data)
 	if len(all) > historyKept {

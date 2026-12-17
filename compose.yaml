@@ -1,0 +1,36 @@
+services:
+  music-backup:
+    build: .
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    restart: unless-stopped
+    stop_grace_period: 90s
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8098}:8098"
+    environment:
+      INSTANCE: ${INSTANCE:-default}
+      TZ: ${TZ:-UTC}
+      RESTIC_REPOSITORY: /repository
+      RESTIC_PASSWORD_FILE: /run/secrets/restic-password
+      REQUIRED_MOUNT: /music
+    secrets:
+      - restic-password
+    volumes:
+      - type: bind
+        source: ${MUSIC_DIR:?Set MUSIC_DIR in .env}
+        target: /music
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${REPOSITORY_DIR:?Set REPOSITORY_DIR in .env}
+        target: /repository
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DATA_DIR:?Set DATA_DIR in .env}
+        target: /data
+        bind:
+          create_host_path: false
+secrets:
+  restic-password:
+    file: ${PASSWORD_FILE:?Set PASSWORD_FILE in .env}

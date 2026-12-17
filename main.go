@@ -16,10 +16,20 @@ var version string
 
 const usage = `usage: music-backup COMMAND
 
-  daily          check the audio of new and changed tracks, then back up
-  weekly         prune old snapshots: 7 daily, 8 weekly, 24 monthly kept
-  monthly        check every track's audio, and read 5% of the backup back
+  init           set up a new configuration (see init --help)
+  now, daily     check the audio of new and changed tracks, then back up
+                 --allow-deletions permits a one-time bulk removal
+  weekly         prune this instance’s snapshots using its retention policy
+  monthly        check every track's audio, and verify repository data
   serve          the web page, from which all of this can be done
+  doctor         check configuration, dependencies, storage and repository access
+  status         show progress, last backup and flagged track count
+  history        show recent jobs (--limit N, default 20)
+  snapshots      list this collection's snapshots from Restic
+  restore [--snapshot ID] [--in-place] PATH
+                 restore from the latest clean snapshot into RESTORE_DIR by default
+  stop           request cancellation of the current job
+                 doctor, status, history, snapshots, restore and stop accept --json
   watch          on another machine: say when no good backup came for two days
   checksums update|verify [-j N] [--accept] LIST FOLDER
                  the audio checksums on their own
@@ -44,13 +54,31 @@ func main() {
 		os.Exit(2)
 	}
 	cmd := os.Args[1]
-	if cmd != "checksums" && len(os.Args) > 2 {
+	switch cmd {
+	case "init":
+		if err := cmdInit(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "music-backup:", err)
+			os.Exit(1)
+		}
+		return
+	case "doctor", "status", "history", "snapshots", "restore", "stop":
+		os.Exit(cmdCLI(loadConfig(), cmd, os.Args[2:], os.Stdout, os.Stderr))
+	}
+	allowDeletions := (cmd == "now" || cmd == "daily") && len(os.Args) == 3 && os.Args[2] == "--allow-deletions"
+	if cmd != "checksums" && len(os.Args) > 2 && !allowDeletions {
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 	switch cmd {
-	case "daily", "weekly", "monthly":
-		os.Exit(cmdJob(configFor("MUSIC", "RESTIC_REPOSITORY"), cmd))
+	case "now", "daily", "weekly", "monthly":
+		if cmd == "now" {
+			cmd = "daily"
+		}
+		c := configFor("MUSIC", "RESTIC_REPOSITORY")
+		if allowDeletions {
+			c.Policy.MaxMissing = 100
+		}
+		os.Exit(cmdJob(c, cmd))
 	case "serve":
 		os.Exit(cmdServe(configFor("MUSIC", "RESTIC_REPOSITORY")))
 	case "watch":

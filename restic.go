@@ -4,27 +4,47 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
+// os/exec copies stderr concurrently with our stdout scanner.
+type resticLog struct {
+	mu  sync.Mutex
+	dst io.Writer
+}
+
+func (l *resticLog) Write(data []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.dst.Write(data)
+}
+
+func (c *Config) passwordless() bool {
+	env := c.ResticEnv
+	return env["RESTIC_PASSWORD"] == "" && env["RESTIC_PASSWORD_FILE"] == "" && env["RESTIC_PASSWORD_COMMAND"] == ""
+}
+
 // restic is run as a program; its log goes to a file in the state folder.
 func (c *Config) restic(ctx context.Context, logName string, args []string, onLine func(line []byte)) (string, error) {
-	full := append([]string{"--insecure-no-password"}, args...)
-	cmd := exec.CommandContext(ctx, "restic", full...)
-	cmd.Env = append(os.Environ(),
-		"RESTIC_REPOSITORY="+c.Repository,
-		// The NAS mount's device number changes with every mount and every
-		// machine; kept out of the snapshots, a remount does not rewrite
-		// every folder's record.
-		"RESTIC_FEATURES=device-id-for-hardlinks",
-	)
+	if c.passwordless() {
+		args = append([]string{"--insecure-no-password"}, args...)
+	}
+	cmd := exec.CommandContext(ctx, "restic", args...)
+	cmd.Env = os.Environ()
+	for key, value := range c.ResticEnv {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
 	// Asked to stop, restic is interrupted, so it can release its lock.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 30 * time.Second
@@ -37,7 +57,7 @@ func (c *Config) restic(ctx context.Context, logName string, args []string, onLi
 			logFile = io.MultiWriter(&logBuf, f)
 		}
 	}
-	cmd.Stderr = logFile
+	cmd.Stderr = &resticLog{dst: logFile}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
@@ -52,12 +72,18 @@ func (c *Config) restic(ctx context.Context, logName string, args []string, onLi
 		if onLine != nil && len(line) > 0 && (line[0] == '{' || line[0] == '[') {
 			onLine(line)
 		} else {
-			logFile.Write(append(line, '\n'))
+			cmd.Stderr.Write(append(line, '\n'))
 		}
+	}
+	if scan.Err() != nil {
+		stdout.Close()
 	}
 	err = cmd.Wait()
 	if ctx.Err() != nil {
 		return logBuf.String(), ctx.Err()
+	}
+	if scan.Err() != nil {
+		return logBuf.String(), fmt.Errorf("reading restic output: %w", scan.Err())
 	}
 	if err != nil {
 		return logBuf.String(), fmt.Errorf("%s", lastLines(logBuf.String(), 3, err.Error()))
@@ -86,8 +112,10 @@ type Backup struct {
 	Snapshot  string         `json:"snapshot,omitempty"`
 }
 
+func (c *Config) instanceTag() string { return "music-backup:" + c.Instance }
+
 func (c *Config) backup(ctx context.Context, p *Progress, tag string, paths []string) (*Backup, error) {
-	args := []string{"backup", "--json", "--compression", "off", "--host", "music-library", "--tag", tag}
+	args := []string{"backup", "--json", "--compression", "off", "--host", "music-library", "--tag", tag, "--tag", c.instanceTag()}
 	args = append(args, paths...)
 	var summary struct {
 		FilesNew, FilesChanged, FilesUnmodified int
@@ -188,41 +216,63 @@ type Snapshot struct {
 	Added int64    `json:"added"`
 }
 
+func (c *Config) cacheScope() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{c.ResticEnv["RESTIC_REPOSITORY"], c.ResticEnv["RESTIC_REPOSITORY_FILE"], c.Music, c.Checksums, c.Instance}, "\x00"))))
+}
+
+// Legacy snapshots had a single status tag and no instance identifier.
+func (c *Config) matchesSnapshot(host string, paths, tags []string) bool {
+	if host != "music-library" || len(paths) != 2 || !slices.Contains(paths, c.Music) || !slices.Contains(paths, filepath.Dir(c.Checksums)) {
+		return false
+	}
+	if slices.Contains(tags, c.instanceTag()) {
+		return true
+	}
+	return len(tags) == 1 && (tags[0] == "ok" || tags[0] == "audio-changed" || tags[0] == "unchecked")
+}
+
 type snapshotCache struct {
+	Scope     string     `json:"scope"`
 	Time      int64      `json:"time"`
 	Error     string     `json:"error,omitempty"`
 	Snapshots []Snapshot `json:"snapshots"`
 }
 
+func (c *Config) listSnapshots(ctx context.Context) ([]Snapshot, error) {
+	list := []Snapshot{}
+	out := &bytes.Buffer{}
+	_, err := c.restic(ctx, "", []string{"snapshots", "--json", "--host", "music-library", "--path", c.Music, "--path", filepath.Dir(c.Checksums)}, func(line []byte) { out.Write(line) })
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		ID       string   `json:"id"`
+		Paths    []string `json:"paths"`
+		Time     string   `json:"time"`
+		Hostname string   `json:"hostname"`
+		Tags     []string `json:"tags"`
+		Summary  struct {
+			Bytes int64 `json:"total_bytes_processed"`
+			Added int64 `json:"data_added"`
+		} `json:"summary"`
+	}
+	if err = json.Unmarshal(out.Bytes(), &raw); err != nil {
+		return nil, err
+	}
+	for _, s := range raw {
+		if !c.matchesSnapshot(s.Hostname, s.Paths, s.Tags) {
+			continue
+		}
+		list = append(list, Snapshot{ID: s.ID, Time: s.Time, Host: s.Hostname, Tags: s.Tags, Bytes: s.Summary.Bytes, Added: s.Summary.Added})
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Time > list[j].Time })
+	return list, nil
+}
+
 // refreshSnapshots lists the snapshots and keeps the list for the page.
 func (c *Config) refreshSnapshots(ctx context.Context) error {
-	var list []Snapshot
-	out := &bytes.Buffer{}
-	_, err := c.restic(ctx, "", []string{"snapshots", "--json"}, func(line []byte) { out.Write(line) })
-	cache := snapshotCache{Time: time.Now().Unix()}
-	if err == nil {
-		var raw []struct {
-			ID       string   `json:"short_id"`
-			Time     string   `json:"time"`
-			Hostname string   `json:"hostname"`
-			Tags     []string `json:"tags"`
-			Summary  struct {
-				Bytes int64 `json:"total_bytes_processed"`
-				Added int64 `json:"data_added"`
-			} `json:"summary"`
-		}
-		if err = json.Unmarshal(out.Bytes(), &raw); err == nil {
-			for _, s := range raw {
-				tags := s.Tags
-				if tags == nil {
-					tags = []string{}
-				}
-				list = append(list, Snapshot{ID: s.ID, Time: s.Time, Host: s.Hostname, Tags: tags, Bytes: s.Summary.Bytes, Added: s.Summary.Added})
-			}
-			sort.Slice(list, func(i, j int) bool { return list[i].Time > list[j].Time })
-			cache.Snapshots = list
-		}
-	}
+	list, err := c.listSnapshots(ctx)
+	cache := snapshotCache{Scope: c.cacheScope(), Time: time.Now().Unix(), Snapshots: list}
 	if err != nil {
 		cache.Error = err.Error()
 		// What was listed before stays shown.
@@ -241,8 +291,8 @@ func (c *Config) refreshSnapshots(ctx context.Context) error {
 func (c *Config) snapshots() (snapshotCache, bool) {
 	var cache snapshotCache
 	data, err := os.ReadFile(c.state("snapshots.json"))
-	if err != nil || json.Unmarshal(data, &cache) != nil {
-		return cache, false
+	if err != nil || json.Unmarshal(data, &cache) != nil || cache.Scope != c.cacheScope() {
+		return snapshotCache{}, false
 	}
 	return cache, true
 }

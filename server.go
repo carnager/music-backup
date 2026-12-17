@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -23,10 +23,11 @@ import (
 var page []byte
 
 type server struct {
-	c *Config
-
-	mu     sync.Mutex
-	cancel context.CancelFunc // of the action run here, if any
+	c        *Config
+	ctx      context.Context
+	workers  sync.WaitGroup
+	schedule []*schedule
+	versions map[string]string
 
 	nextMu   sync.Mutex
 	next     map[string]*int64
@@ -34,7 +35,20 @@ type server struct {
 }
 
 func cmdServe(c *Config) int {
-	s := &server{c: c}
+	ctx, stop := signalContext()
+	defer stop()
+	listener, err := net.Listen("tcp", c.Listen)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "music-backup:", err)
+		return 1
+	}
+	defer listener.Close()
+	s := &server{c: c, ctx: ctx}
+	if err := s.initSchedule(time.Now()); err != nil {
+		fmt.Fprintln(os.Stderr, "music-backup:", err)
+		return 1
+	}
+	s.versions = toolVersions(ctx)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -51,22 +65,16 @@ func cmdServe(c *Config) int {
 	mux.HandleFunc("POST /api/unlock", s.action(s.unlock))
 	mux.HandleFunc("POST /api/refresh", s.action(s.refresh))
 
-	// The snapshots, listed now and then: each listing asks the repository.
-	go func() {
-		for {
-			if cache, ok := c.snapshots(); !ok || time.Since(time.Unix(cache.Time, 0)) > 6*time.Hour {
-				if running(c) == nil {
-					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-					c.refreshSnapshots(ctx)
-					cancel()
-				}
-			}
-			time.Sleep(10 * time.Minute)
-		}
-	}()
-
-	fmt.Fprintf(os.Stderr, "music-backup: page on %s\n", c.Listen)
-	if err := http.ListenAndServe(c.Listen, mux); err != nil {
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() { <-ctx.Done(); listener.Close() }()
+	s.workers.Go(s.maintain)
+	fmt.Fprintf(os.Stderr, "music-backup: page on %s\n", listener.Addr())
+	err = srv.Serve(listener)
+	stopping := ctx.Err() != nil
+	stop()
+	srv.Shutdown(context.Background())
+	s.workers.Wait()
+	if !stopping {
 		fmt.Fprintln(os.Stderr, "music-backup:", err)
 		return 1
 	}
@@ -135,10 +143,23 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 		flags = []Flag{}
 	}
 	out := map[string]any{
-		"generated":  time.Now().Unix(),
-		"machine":    host,
-		"library":    c.Music,
-		"repository": c.Repository,
+		"generated":     time.Now().Unix(),
+		"machine":       host,
+		"instance":      c.Instance,
+		"policy":        c.Policy,
+		"requiredMount": c.RequiredMount,
+		"library":       c.Music,
+		"repository":    c.repositoryLabel(),
+		"settings": map[string]any{
+			"versions":       s.versions,
+			"listen":         c.Listen,
+			"passwordSource": c.passwordSource(),
+			"stateDir":       c.StateDir,
+			"times":          c.Times,
+			"zone":           time.Now().Format("MST (UTC-07:00)"),
+			"notifications":  c.Ntfy != "",
+			"watcher":        c.StampHost != "",
+		},
 		"checksums":  c.Checksums,
 		"restoreDir": c.RestoreDir,
 		"history":    hist,
@@ -148,24 +169,35 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 			"time":  cache.Time,
 			"error": cache.Error,
 		},
-		"next":    s.nextRuns(),
-		"running": running(c),
+		"schedule": c.Schedule,
+		"next":     s.nextRuns(),
+		"running":  running(c),
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(out)
 }
 
-// nextRuns asks systemd when the timers fire next.
+// External timers are optional. Only query them for display.
 func (s *server) nextRuns() map[string]*int64 {
 	s.nextMu.Lock()
 	defer s.nextMu.Unlock()
+	if s.c.Schedule == "builtin" {
+		next := map[string]*int64{}
+		for _, plan := range s.schedule {
+			t := plan.next.Unix()
+			next[plan.job] = &t
+		}
+		return next
+	}
 	if time.Since(s.nextTime) < time.Minute && s.next != nil {
 		return s.next
 	}
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+	defer cancel()
 	next := map[string]*int64{}
 	for _, job := range []string{"daily", "weekly", "monthly"} {
-		out, err := exec.Command("systemctl", "--user", "show", "music-backup-"+job+".timer",
+		out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", "music-backup-"+job+".timer",
 			"-p", "NextElapseUSecRealtime", "-p", "ActiveState", "--timestamp=unix").Output()
 		next[job] = nil
 		if err != nil {
@@ -189,12 +221,12 @@ func (s *server) nextRuns() map[string]*int64 {
 }
 
 // inLibrary cleans a path and makes sure it is the library or in it.
-func (s *server) inLibrary(path string) (string, error) {
+func (c *Config) inLibrary(path string) (string, error) {
 	if path == "" {
 		return "", httpError{400, "no file or folder given"}
 	}
 	path = filepath.Clean(path)
-	lib := filepath.Clean(s.c.Music)
+	lib := filepath.Clean(c.Music)
 	if path != lib && !strings.HasPrefix(path, lib+"/") {
 		return "", httpError{400, path + " is not in the library (" + lib + ")"}
 	}
@@ -202,7 +234,7 @@ func (s *server) inLibrary(path string) (string, error) {
 }
 
 func (s *server) browse(w http.ResponseWriter, r *http.Request) {
-	path, err := s.inLibrary(r.URL.Query().Get("path"))
+	path, err := s.c.inLibrary(r.URL.Query().Get("path"))
 	if err != nil {
 		path = filepath.Clean(s.c.Music)
 	}
@@ -254,50 +286,35 @@ func (s *server) browse(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(out)
 }
 
-// startJob starts a job's systemd unit, as its timer would: it runs the same
-// way, and goes on if the page's server is restarted.
 func (s *server) startJob(r *http.Request) (any, error) {
 	job := r.PathValue("job")
 	if jobTitles[job] == "" {
 		return nil, httpError{404, "no such job"}
 	}
-	if now := running(s.c); now != nil {
-		return nil, httpError{409, now.Title + " is under way"}
-	}
-	out, err := exec.Command("systemctl", "--user", "start", "--no-block", "music-backup-"+job+".service").CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("%s", lastLines(string(out), 2, err.Error()))
-	}
-	// Until the job holds the lock, the page would see nothing running.
-	for i := 0; i < 30 && running(s.c) == nil; i++ {
-		time.Sleep(200 * time.Millisecond)
-	}
-	return nil, nil
+	return nil, s.launchJob(job)
+}
+
+func (s *server) launchJob(job string) error {
+	return s.launch(job, jobTitles[job], func(ctx context.Context, p *Progress) { s.c.runJob(ctx, job, p) })
 }
 
 func (s *server) stop(r *http.Request) (any, error) {
-	now := running(s.c)
-	if now == nil {
-		return nil, httpError{409, "nothing is running"}
-	}
-	if now.PID == os.Getpid() {
-		s.mu.Lock()
-		if s.cancel != nil {
-			s.cancel()
-		}
-		s.mu.Unlock()
-		return nil, nil
-	}
-	if now.PID > 0 {
-		if err := syscall.Kill(now.PID, syscall.SIGTERM); err != nil {
-			return nil, err
-		}
+	_, err := s.c.requestStop()
+	if err != nil {
+		return nil, httpError{409, err.Error()}
 	}
 	return nil, nil
 }
 
 // run does an action here, in the background, holding the lock.
 func (s *server) run(job, title string, fn func(ctx context.Context, p *Progress) (string, error)) error {
+	return s.launch(job, title, func(ctx context.Context, p *Progress) {
+		detail, err := fn(ctx, p)
+		recordAction(s.c, ctx, job, detail, err)
+	})
+}
+
+func (s *server) launch(job, title string, fn func(context.Context, *Progress)) error {
 	l, err := lock(s.c, false)
 	if errors.Is(err, errBusy) {
 		if now := running(s.c); now != nil {
@@ -308,29 +325,13 @@ func (s *server) run(job, title string, fn func(ctx context.Context, p *Progress
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.mu.Lock()
-	s.cancel = cancel
-	s.mu.Unlock()
 	p := newProgress(s.c, job, title)
-	go func() {
+	ctx, cancel := p.cancellable(s.ctx)
+	s.workers.Go(func() {
 		defer l.Release()
 		defer cancel()
-		detail, err := fn(ctx, p)
-		e := Entry{Job: job, Detail: detail, Result: "ok"}
-		switch {
-		case ctx.Err() != nil:
-			e.Result = "stopped"
-		case err != nil:
-			e.Result, e.Error = "failed", err.Error()
-		}
-		if job != "refresh" {
-			record(s.c, e)
-		}
-		s.mu.Lock()
-		s.cancel = nil
-		s.mu.Unlock()
-	}()
+		fn(ctx, p)
+	})
 	return nil
 }
 
@@ -360,7 +361,7 @@ func (s *server) restore(r *http.Request) (any, error) {
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	path, err := s.inLibrary(req.Path)
+	path, err := s.c.inLibrary(req.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -368,53 +369,12 @@ func (s *server) restore(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	target := s.c.RestoreDir
-	if req.Into == "library" {
-		target = "/"
-	} else if req.Into != "folder" {
+	if req.Into != "library" && req.Into != "folder" {
 		return nil, httpError{400, "into must be library or folder"}
-	}
-	name := strings.TrimPrefix(strings.TrimPrefix(path, filepath.Clean(s.c.Music)), "/")
-	if name == "" {
-		name = "the whole library"
 	}
 	title := "Restoring " + filepath.Base(path)
 	return nil, s.run("restore", title, func(ctx context.Context, p *Progress) (string, error) {
-		p.Step("Restoring from the snapshot of " + snapTime(snap))
-		n, err := s.c.restore(ctx, p, snap.ID, path, target)
-		if err != nil {
-			return "", err
-		}
-		if n == 0 {
-			return "", fmt.Errorf("the snapshot of %s has no %s", snapTime(snap), name)
-		}
-		if target != "/" {
-			return fmt.Sprintf("%s (%s) from %s, into %s", name, resticBytes(n), snapTime(snap), filepath.Join(target, path)), nil
-		}
-		// Put back in place: what was flagged there is checked again.
-		p.Step("Checking the restored audio")
-		folder := path
-		if info, err := os.Stat(path); err == nil && !info.IsDir() {
-			folder = filepath.Dir(path)
-		}
-		var force []string
-		for _, f := range flagged(s.c) {
-			if f.Path == path || strings.HasPrefix(f.Path, path+"/") {
-				force = append(force, f.Path)
-			}
-		}
-		_, flags, _, err := checkAudio(ctx, s.c.Checksums, folder, checkOptions{Workers: 2, Force: force, Progress: func(done, total int) {
-			p.Update(fmt.Sprintf("%d of %d tracks", done, total), done*100/max(total, 1))
-		}})
-		if err != nil {
-			return "", fmt.Errorf("restored, but the audio could not be checked: %w", err)
-		}
-		replaceFlagged(s.c, folder, flags)
-		detail := fmt.Sprintf("%s (%s) from %s, back into the library", name, resticBytes(n), snapTime(snap))
-		if len(flags) > 0 {
-			return detail, fmt.Errorf("restored, but %d track(s) are still flagged", len(flags))
-		}
-		return detail, nil
+		return s.c.restorePath(ctx, p, snap, path, req.Into == "library")
 	})
 }
 
@@ -428,13 +388,16 @@ func snapTime(s Snapshot) string {
 // accept takes in a deliberate re-rip: the folder's new audio becomes what
 // is expected.
 func (s *server) accept(r *http.Request) (any, error) {
+	if err := s.c.checkMount(); err != nil {
+		return nil, err
+	}
 	var req struct {
 		Path string `json:"path"`
 	}
 	if err := decode(r, &req); err != nil {
 		return nil, err
 	}
-	path, err := s.inLibrary(req.Path)
+	path, err := s.c.inLibrary(req.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +407,7 @@ func (s *server) accept(r *http.Request) (any, error) {
 	}
 	return nil, s.run("accept", "Taking in new audio", func(ctx context.Context, p *Progress) (string, error) {
 		p.Step("Hashing the new audio of " + filepath.Base(folder))
-		sums, flags, _, err := checkAudio(ctx, s.c.Checksums, folder, checkOptions{Workers: 2, Accept: true, Progress: func(done, total int) {
+		sums, flags, _, err := checkAudio(ctx, s.c.Checksums, folder, checkOptions{Workers: s.c.Policy.Workers, MaxMissing: &s.c.Policy.MaxMissing, Accept: true, Progress: func(done, total int) {
 			p.Update(fmt.Sprintf("%d of %d tracks", done, total), done*100/max(total, 1))
 		}})
 		if err != nil {
@@ -466,7 +429,7 @@ func (s *server) markClean(r *http.Request) (any, error) {
 	}
 	return nil, s.run("mark-clean", "Marking a snapshot clean", func(ctx context.Context, p *Progress) (string, error) {
 		p.Step("Tagging the snapshot of " + snapTime(snap))
-		if _, err := s.c.restic(ctx, "", []string{"tag", "--set", "ok", snap.ID}, nil); err != nil {
+		if _, err := s.c.restic(ctx, "", []string{"tag", "--add", "ok", "--remove", "audio-changed", "--remove", "unchecked", snap.ID}, nil); err != nil {
 			return "", err
 		}
 		p.Step("Listing the snapshots")

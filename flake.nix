@@ -20,6 +20,12 @@
 
       overlays.default = final: _: { music-backup = final.callPackage ./nix/package.nix { }; };
 
+      nixosModules.default = import ./nix/nixos.nix self;
+
+      checks = forAll (pkgs: {
+        nixos = import ./nix/nixos-test.nix { inherit self nixpkgs pkgs; };
+      });
+
       homeManagerModules.default = import ./nix/home-manager.nix self;
 
       devShells = forAll (pkgs: {

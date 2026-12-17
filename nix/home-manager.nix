@@ -16,8 +16,7 @@ let
     lib.mapAttrsToList (key: value: "${key}=${toString value}\n") settings
   );
 
-  # The units keep the names in contrib/systemd: the page starts jobs and
-  # reads their timers by them.
+  builtinSchedule = (settings.SCHEDULE or "external") == "builtin";
   job = description: command: {
     Unit = {
       Description = description;
@@ -74,7 +73,7 @@ in
       description = ''
         ~/.config/music-backup/config, see the README for the keys. If set,
         Home Manager owns the file. It ends up in the Nix store: put the
-        ntfy token in `ntfyTokenFile`.
+        ntfy token in `ntfyTokenFile` and use a string path for RESTIC_PASSWORD_FILE.
       '';
     };
 
@@ -132,8 +131,14 @@ in
       {
         assertions = [
           {
-            assertion = !cfg.enable || (settings ? MUSIC && settings ? RESTIC_REPOSITORY);
-            message = "services.music-backup: settings.MUSIC and settings.RESTIC_REPOSITORY must be set.";
+            assertion =
+              !cfg.enable
+              || (settings ? MUSIC && (settings ? RESTIC_REPOSITORY || settings ? RESTIC_REPOSITORY_FILE));
+            message = "services.music-backup: set MUSIC and either RESTIC_REPOSITORY or RESTIC_REPOSITORY_FILE in settings.";
+          }
+          {
+            assertion = !cfg.enable || !builtinSchedule || cfg.web.enable;
+            message = "services.music-backup: SCHEDULE=builtin requires web.enable.";
           }
           {
             assertion = !cfg.watch.enable || settings ? NTFY;
@@ -146,7 +151,7 @@ in
         xdg.configFile."music-backup/config" = lib.mkIf (settings != { }) { text = configText; };
       }
 
-      (lib.mkIf cfg.enable {
+      (lib.mkIf (cfg.enable && !builtinSchedule) {
         systemd.user.services = {
           music-backup-daily = job "Music backup: check the audio, then back up" "daily";
           music-backup-weekly = job "Music backup: prune old snapshots" "weekly";

@@ -54,10 +54,11 @@ type Flag struct {
 }
 
 type checkOptions struct {
-	Verify  bool     // hash every file, not only new and changed ones
-	Accept  bool     // take changed audio into the list
-	Force   []string // hash these as well
-	Workers int
+	Verify     bool     // hash every file, not only new and changed ones
+	Accept     bool     // take changed audio into the list
+	Force      []string // hash these as well
+	Workers    int
+	MaxMissing *int // percent of previously tracked paths allowed to disappear
 	// Progress is told how many of how many files are hashed.
 	Progress func(done, total int)
 }
@@ -122,11 +123,11 @@ func saveList(path string, kept map[string]listEntry) error {
 type fileStat struct{ size, mtime int64 }
 
 // audioFiles walks a folder for audio files, skipping hidden ones.
-func audioFiles(folder string) map[string]fileStat {
+func audioFiles(folder string) (map[string]fileStat, error) {
 	found := map[string]fileStat{}
-	filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(folder, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil
+			return err
 		}
 		name := d.Name()
 		if d.IsDir() {
@@ -139,13 +140,16 @@ func audioFiles(folder string) map[string]fileStat {
 			return nil
 		}
 		info, err := os.Stat(path)
-		if err != nil || info.IsDir() {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
 			return nil
 		}
 		found[path] = fileStat{info.Size(), info.ModTime().Unix()}
 		return nil
 	})
-	return found
+	return found, err
 }
 
 // audioHash is the SHA-256 of a file's first audio stream's packets.
@@ -187,7 +191,10 @@ func checkAudio(ctx context.Context, listPath, folder string, opt checkOptions) 
 	if folder, err = filepath.Abs(folder); err != nil {
 		return sums, nil, "", err
 	}
-	found := audioFiles(folder)
+	found, err := audioFiles(folder)
+	if err != nil {
+		return sums, nil, "", err
+	}
 	if err := ctx.Err(); err != nil {
 		return sums, nil, "", err
 	}
@@ -195,13 +202,18 @@ func checkAudio(ctx context.Context, listPath, folder string, opt checkOptions) 
 	for _, p := range opt.Force {
 		forced[p] = true
 	}
+	previous := 0
 	var removed, todo []string
 	for p := range kept {
 		if strings.HasPrefix(p, folder+"/") {
+			previous++
 			if _, ok := found[p]; !ok {
 				removed = append(removed, p)
 			}
 		}
+	}
+	if opt.MaxMissing != nil && len(removed)*100 > previous*(*opt.MaxMissing) {
+		return sums, nil, "", fmt.Errorf("%d of %d tracked audio paths are missing (MAX_MISSING_PERCENT=%d). Check the mount and library. For intentional removals run music-backup now --allow-deletions", len(removed), previous, *opt.MaxMissing)
 	}
 	for p, st := range found {
 		e, ok := kept[p]
@@ -287,7 +299,8 @@ func checkAudio(ctx context.Context, listPath, folder string, opt checkOptions) 
 	}
 	// Written only when something in it changed: unchanged, the backup has
 	// nothing new to store for it.
-	if dirty || len(removed) > 0 {
+	// Create even an empty first list so its backup path exists.
+	if _, err := os.Stat(listPath); dirty || len(removed) > 0 || os.IsNotExist(err) {
 		if err := saveList(listPath, kept); err != nil {
 			return sums, nil, "", err
 		}
