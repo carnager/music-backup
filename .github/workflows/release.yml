@@ -50,7 +50,7 @@ jobs:
           name=music-backup-$GITHUB_REF_NAME-${{ matrix.arch }}-linux
           mkdir "$name"
           cp music-backup README.md LICENSE "$name/"
-          cp -r contrib "$name/"
+          cp -r contrib docs "$name/"
           tar czf "$name.tar.gz" "$name"
           sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
 
