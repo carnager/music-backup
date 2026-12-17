@@ -46,16 +46,22 @@ func (l *Lock) Release() {
 	l.f.Close()
 }
 
+type StepLog struct {
+	Time    int64  `json:"time"`
+	Message string `json:"message"`
+}
+
 // Running is what is being done now.
 type Running struct {
-	ID      string `json:"id"`
-	Job     string `json:"job"`
-	Title   string `json:"title"`
-	Step    string `json:"step"`
-	Detail  string `json:"detail,omitempty"`
-	Percent int    `json:"percent"` // -1 when unknown
-	Started int64  `json:"started"`
-	PID     int    `json:"pid"`
+	Steps   []StepLog `json:"steps,omitempty"`
+	ID      string    `json:"id"`
+	Job     string    `json:"job"`
+	Title   string    `json:"title"`
+	Step    string    `json:"step"`
+	Detail  string    `json:"detail,omitempty"`
+	Percent int       `json:"percent"` // -1 when unknown
+	Started int64     `json:"started"`
+	PID     int       `json:"pid"`
 }
 
 // running is what holds the lock, or nil when nothing does.
@@ -138,6 +144,7 @@ func (p *Progress) write() {
 func (p *Progress) Step(step string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.r.Steps = append(p.r.Steps, StepLog{time.Now().Unix(), step})
 	p.r.Step, p.r.Detail, p.r.Percent = step, "", -1
 	p.write()
 }
@@ -154,14 +161,15 @@ func (p *Progress) Update(detail string, percent int) {
 
 // Entry is one line of the history: a job or an action, and how it went.
 type Entry struct {
-	Time      int64   `json:"time"`
-	Job       string  `json:"job"`
-	Result    string  `json:"result"` // ok, failed, skipped, stopped
-	Detail    string  `json:"detail,omitempty"`
-	Error     string  `json:"error,omitempty"`
-	Checksums *Sums   `json:"checksums,omitempty"`
-	Flagged   []Flag  `json:"flagged,omitempty"`
-	Backup    *Backup `json:"backup,omitempty"`
+	Steps     []StepLog `json:"steps,omitempty"`
+	Time      int64     `json:"time"`
+	Job       string    `json:"job"`
+	Result    string    `json:"result"` // ok, failed, skipped, stopped
+	Detail    string    `json:"detail,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	Checksums *Sums     `json:"checksums,omitempty"`
+	Flagged   []Flag    `json:"flagged,omitempty"`
+	Backup    *Backup   `json:"backup,omitempty"`
 }
 
 const historyKept = 400
@@ -184,8 +192,9 @@ func history(c *Config) []json.RawMessage {
 	return all
 }
 
-func recordAction(c *Config, ctx context.Context, job, detail string, err error) Entry {
-	e := Entry{Job: job, Detail: detail, Result: "ok", Time: time.Now().Unix()}
+func recordAction(c *Config, ctx context.Context, p *Progress, detail string, err error) Entry {
+	job := p.r.Job
+	e := Entry{Job: job, Steps: p.r.Steps, Detail: detail, Result: "ok", Time: time.Now().Unix()}
 	switch {
 	case ctx.Err() != nil:
 		e.Result = "stopped"

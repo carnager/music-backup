@@ -115,6 +115,33 @@ func TestResticRoundTrip(t *testing.T) {
 			t.Fatal("foreign snapshot listed")
 		}
 	}
+	// Browsing a snapshot must find files even after the live album is removed.
+	saved := filepath.Join(dir, "moved.flac")
+	if err := os.Rename(track, saved); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{ctx: ctx, c: c}
+	for _, query := range []string{"", "LiVe", "absent"} {
+		body, _ := json.Marshal(map[string]string{"snapshot": cache.Snapshots[0].ID, "path": c.Music, "query": query})
+		req := httptest.NewRequest("POST", "/api/browse", bytes.NewReader(body))
+		w := httptest.NewRecorder()
+		req.Header.Set("Content-Type", "application/json")
+		s.action(s.snapshotContents)(w, req)
+		var got snapshotListing
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatal(w.Body.String())
+		}
+		if query == "absent" {
+			if len(got.Entries) != 0 {
+				t.Fatal(got)
+			}
+		} else if len(got.Entries) != 1 || got.Entries[0].Path != track || got.Entries[0].Type != "file" {
+			t.Fatalf("unexpected snapshot contents: %+v", got)
+		}
+	}
+	if err := os.Rename(saved, track); err != nil {
+		t.Fatal(err)
+	}
 	target := filepath.Join(dir, "restore")
 	if out := runCLI(t, c, 0, "snapshots", "--json"); strings.Contains(out, foreign.Snapshot) || !strings.Contains(out, first.Backup.Snapshot) {
 		t.Fatal(out)
@@ -128,7 +155,6 @@ func TestResticRoundTrip(t *testing.T) {
 		t.Fatalf("restore mismatch: %v", err)
 	}
 	// Marking a snapshot clean must preserve its ownership tag.
-	s := &server{ctx: ctx, c: c}
 	r := httptest.NewRequest("POST", "/", nil)
 	for _, snap := range cache.Snapshots {
 		if shortID(snap.ID) == second.Backup.Snapshot {

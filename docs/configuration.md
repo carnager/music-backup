@@ -44,8 +44,17 @@ device number changes after a remount.
 dedicated directory. Keep passwords and tokens elsewhere.
 
 History, logs, the job lock and schedules live in `~/.local/state/music-backup`.
-The web UI's **Settings** panel shows the active configuration, tool versions
-and result of the last snapshot listing.
+
+| Web UI | |
+| --- | --- |
+| Overview | Backup health, flagged tracks, 60 days of history and upcoming jobs |
+| Activity | Filter runs, expand a job for its log, start a full check or prune snapshots |
+| Restore | Browse a snapshot or search file and folder names, including deleted tracks |
+| Settings | Inspect configuration and tool versions, or run `doctor` |
+
+Search includes subfolders and returns up to 500 matches. Open a folder to
+restore it or select an individual file. Restoring to a separate folder is
+the default. In-place restores require confirmation.
 
 ## Schedule and retention
 

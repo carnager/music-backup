@@ -61,6 +61,7 @@ func (c *Config) runJob(ctx context.Context, job string, p *Progress) int {
 	default:
 		e.Result = "ok"
 	}
+	e.Steps = p.r.Steps
 	record(c, e)
 	if ctx.Err() == nil {
 		p.Step("Listing the snapshots")

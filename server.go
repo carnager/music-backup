@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,8 +19,8 @@ import (
 	"time"
 )
 
-//go:embed web/index.html
-var page []byte
+//go:embed web/index.html web/*.css web/*.js
+var assets embed.FS
 
 type server struct {
 	c        *Config
@@ -50,11 +50,14 @@ func cmdServe(c *Config) int {
 	}
 	s.versions = toolVersions(ctx)
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		w.Write(page)
-	})
+	for route, file := range map[string]string{"/{$}": "index.html", "/app.css": "app.css", "/app.js": "app.js"} {
+		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			http.ServeFileFS(w, r, assets, "web/"+file)
+		})
+	}
+	mux.HandleFunc("POST /api/browse", s.action(s.snapshotContents))
+	mux.HandleFunc("POST /api/doctor", s.action(s.diagnose))
 	mux.HandleFunc("GET /api/status", s.status)
 	mux.HandleFunc("GET /api/browse", s.browse)
 	mux.HandleFunc("POST /api/jobs/{job}", s.action(s.startJob))
@@ -310,7 +313,7 @@ func (s *server) stop(r *http.Request) (any, error) {
 func (s *server) run(job, title string, fn func(ctx context.Context, p *Progress) (string, error)) error {
 	return s.launch(job, title, func(ctx context.Context, p *Progress) {
 		detail, err := fn(ctx, p)
-		recordAction(s.c, ctx, job, detail, err)
+		recordAction(s.c, ctx, p, detail, err)
 	})
 }
 

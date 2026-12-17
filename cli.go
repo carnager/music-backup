@@ -165,7 +165,7 @@ func cmdCLI(c *Config, cmd string, args []string, out, stderr io.Writer) int {
 			return fail(err)
 		}
 		detail, err := c.restorePath(ctx, p, snap, path, inPlace)
-		e := recordAction(c, ctx, "restore", detail, err)
+		e := recordAction(c, ctx, p, detail, err)
 		if err != nil {
 			return fail(err)
 		}
