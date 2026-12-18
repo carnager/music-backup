@@ -19,6 +19,13 @@ go build -o ~/.local/bin/music-backup .
 Install `restic` and `ffmpeg` on your `PATH`. SFTP and remote monitoring also
 need `ssh`.
 
+The Nix flake bundles Restic, FFmpeg and SSH.
+
+```sh
+nix run github:carnager/music-backup -- version
+nix shell github:carnager/music-backup  # run the commands below in this shell
+```
+
 [Docker Compose](docs/deployment.md#docker-compose) · [NixOS](docs/deployment.md#nixos) · [Home Manager](docs/deployment.md#home-manager) · [systemd](docs/deployment.md#systemd)
 
 ## First backup
@@ -55,6 +62,7 @@ Use `.` for the whole library. **`--in-place` overwrites files in the library.**
 
 - [Configuration and schedules](docs/configuration.md)
 - [Mount checks and missing files](docs/configuration.md#library-safeguards)
+- [ntfy notifications and missed backups](docs/configuration.md#notifications)
 - [Shared repositories and older snapshots](docs/configuration.md#shared-repositories)
 - [CLI examples](docs/configuration.md#cli) or `music-backup --help`
 

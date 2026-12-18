@@ -112,11 +112,28 @@ automatically.
 Set `NTFY` to an ntfy topic URL. `NTFY_TOKEN_FILE` defaults to
 `~/.config/music-backup/ntfy-token`. Without a topic, messages go to stderr.
 
+Routine successes and changes to tags or cover art alone are silent.
+
+| Job | Alert | Priority |
+|---|---|---|
+| Daily or monthly | The library is empty or inaccessible, or the mount check fails. | High |
+| Daily or monthly | Audio has changed or a track is unreadable. | High |
+| Daily | The checksum check stops the backup or Restic fails to back up the library. | High |
+| Daily | The backup succeeds but writing the remote timestamp fails. | Low |
+| Weekly | Restic fails to remove old snapshots or prune the repository. | High |
+| Monthly | The Restic repository check fails. | High |
+| Watcher | The last successful backup timestamp is missing or more than 48 hours old. | High |
+
+Audio alerts include up to five track paths. The daily job still takes a
+snapshot and tags it `audio-changed`.
+
+### Missed backups
+
 For missed-backup alerts, set `STAMP_HOST` to a second machine reachable
 over SSH. Each successful backup writes `STAMP_FILE` there (default
 `music-backup/last-good`, relative to the remote home). Set `NTFY` on that
-machine and schedule `music-backup watch` daily. It alerts if the timestamp
-is missing or more than 48 hours old.
+machine and schedule `music-backup watch` daily. The watcher checks the
+timestamp each time it runs and repeats the alert until it sees a recent backup.
 
 ## CLI
 
