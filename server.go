@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -34,7 +35,46 @@ type server struct {
 	nextTime time.Time
 }
 
+func (c *Config) allowedPrefixes() ([]netip.Prefix, error) {
+	if c.AllowedNetworks == "" {
+		return nil, nil
+	}
+	var prefixes []netip.Prefix
+	for entry := range strings.SplitSeq(c.AllowedNetworks, ",") {
+		p, err := netip.ParsePrefix(strings.TrimSpace(entry))
+		if err != nil || p.Addr().Is4In6() {
+			return nil, fmt.Errorf("invalid ALLOWED_NETWORKS entry %q, expected IPv4 or IPv6 CIDR", entry)
+		}
+		prefixes = append(prefixes, p.Masked())
+	}
+	return prefixes, nil
+}
+
+func restrictNetworks(prefixes []netip.Prefix, next http.Handler) http.Handler {
+	if len(prefixes) == 0 {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only trust the TCP peer, never client-supplied forwarding headers.
+		if peer, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+			ip := peer.Addr().Unmap().WithZone("")
+			for _, prefix := range prefixes {
+				if prefix.Contains(ip) {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+		}
+		http.Error(w, "Forbidden", http.StatusForbidden)
+	})
+}
+
 func cmdServe(c *Config) int {
+	prefixes, err := c.allowedPrefixes()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "music-backup:", err)
+		return 1
+	}
 	ctx, stop := signalContext()
 	defer stop()
 	listener, err := net.Listen("tcp", c.Listen)
@@ -68,7 +108,7 @@ func cmdServe(c *Config) int {
 	mux.HandleFunc("POST /api/unlock", s.action(s.unlock))
 	mux.HandleFunc("POST /api/refresh", s.action(s.refresh))
 
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: restrictNetworks(prefixes, mux), ReadHeaderTimeout: 10 * time.Second}
 	go func() { <-ctx.Done(); listener.Close() }()
 	s.workers.Go(s.maintain)
 	fmt.Fprintf(os.Stderr, "music-backup: page on %s\n", listener.Addr())

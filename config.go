@@ -11,24 +11,25 @@ import (
 // Config is ~/.config/music-backup/config: KEY=value lines, as the shell
 // script before this read them.
 type Config struct {
-	Instance      string
-	RequiredMount string
-	Policy        Policy
-	policyErr     error
-	configErr     error
-	Music         string // the library
-	Checksums     string // the audio checksum list
-	ResticEnv     map[string]string
-	Schedule      string
-	Times         map[string]string
-	Ntfy          string // ntfy topic URL
-	NtfyToken     string // from NTFY_TOKEN_FILE, or ntfy-token beside the config
-	StampHost     string // where a good run leaves its time, for "watch"
-	StampFile     string // relative to that host's home
-	Listen        string // the web UI
-	PageURL       string // linked from notifications
-	RestoreDir    string // where "restore beside the library" puts files
-	StateDir      string // history, logs, lock
+	Instance        string
+	RequiredMount   string
+	Policy          Policy
+	policyErr       error
+	configErr       error
+	Music           string // the library
+	Checksums       string // the audio checksum list
+	ResticEnv       map[string]string
+	Schedule        string
+	Times           map[string]string
+	Ntfy            string // ntfy topic URL
+	NtfyToken       string // from NTFY_TOKEN_FILE, or ntfy-token beside the config
+	StampHost       string // where a good run leaves its time, for "watch"
+	StampFile       string // relative to that host's home
+	Listen          string // the web UI
+	AllowedNetworks string
+	PageURL         string // linked from notifications
+	RestoreDir      string // where "restore beside the library" puts files
+	StateDir        string // history, logs, lock
 }
 
 func home() string {
@@ -139,6 +140,11 @@ func loadConfig() *Config {
 		Listen:     get("LISTEN", "127.0.0.1:8098"),
 		RestoreDir: get("RESTORE_DIR", filepath.Join(home(), "music-restore")),
 		StateDir:   filepath.Join(xdg("XDG_STATE_HOME", ".local/state"), "music-backup"),
+	}
+	// Keep CIDRs literal so an unset variable cannot expand to unrestricted access.
+	c.AllowedNetworks = values["ALLOWED_NETWORKS"]
+	if c.AllowedNetworks == "" {
+		c.AllowedNetworks = os.Getenv("ALLOWED_NETWORKS")
 	}
 	c.configErr = configErr
 	c.Policy, c.policyErr = readPolicy(get)

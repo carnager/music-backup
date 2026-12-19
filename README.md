@@ -41,7 +41,7 @@ music-backup serve     # run the web UI and built-in scheduler
 ```
 
 Open <http://127.0.0.1:8098/>. **The web UI has no login.** Keep it on
-localhost unless you restrict access separately.
+localhost or [restrict client networks](docs/configuration.md#restrict-web-access) with `ALLOWED_NETWORKS`.
 
 The setup wizard defaults to daily backups, weekly pruning and a monthly
 check of every track. Leave `serve` running, or choose `external` during

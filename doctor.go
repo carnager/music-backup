@@ -63,10 +63,24 @@ func (c *Config) doctor(ctx context.Context) ([]diagnostic, bool) {
 	}
 	check("restore", target, err)
 	addr, err := net.ResolveTCPAddr("tcp", c.Listen)
-	if err == nil && !addr.IP.IsLoopback() {
+	prefixes, networkErr := c.allowedPrefixes()
+	unrestricted := len(prefixes) == 0
+	for _, p := range prefixes {
+		if p.Bits() == 0 {
+			unrestricted = true
+		}
+	}
+	switch {
+	case networkErr != nil:
+		check("listener", "", networkErr)
+	case err != nil:
+		check("listener", "", err)
+	case unrestricted && !addr.IP.IsLoopback():
 		warn("listener", "web UI has no login, restrict access to "+c.Listen)
-	} else {
-		check("listener", c.Listen, err)
+	case len(prefixes) > 0:
+		check("listener", fmt.Sprintf("%s allows %v", c.Listen, prefixes), nil)
+	default:
+		check("listener", c.Listen, nil)
 	}
 	detail := "external scheduling, verify your timer or cron job"
 	if c.Schedule == "builtin" {

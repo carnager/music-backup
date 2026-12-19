@@ -31,7 +31,7 @@ func TestResticRoundTrip(t *testing.T) {
 	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"} {
 		t.Setenv(key, dir)
 	}
-	for _, key := range []string{"STAMP_HOST", "NTFY", "REQUIRED_MOUNT", "CHECKSUMS", "NTFY_TOKEN_FILE"} {
+	for _, key := range []string{"ALLOWED_NETWORKS", "STAMP_HOST", "NTFY", "REQUIRED_MOUNT", "CHECKSUMS", "NTFY_TOKEN_FILE"} {
 		t.Setenv(key, "")
 	}
 	t.Setenv("MUSIC", filepath.Join(dir, "music"))

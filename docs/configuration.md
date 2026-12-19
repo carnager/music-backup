@@ -38,6 +38,7 @@ device number changes after a remount.
 | `CHECKSUMS` | `~/.local/share/audio-checksums/music.jsonl` | Absolute path to the audio checksum list |
 | `RESTORE_DIR` | `~/music-restore` | Destination for separate restores |
 | `LISTEN` | `127.0.0.1:8098` | Web UI address |
+| `ALLOWED_NETWORKS` | Unset | Comma-separated client networks allowed to use the web UI and API |
 | `PAGE_URL` | `http://<hostname>:<port>/` | Link in notifications |
 
 **Restic backs up the entire directory containing `CHECKSUMS`.** Give it a
@@ -55,6 +56,28 @@ History, logs, the job lock and schedules live in `~/.local/state/music-backup`.
 Search includes subfolders and returns up to 500 matches. Open a folder to
 restore it or select an individual file. Restoring to a separate folder is
 the default. In-place restores require confirmation.
+
+### Restrict web access
+
+To accept connections from the local machine and a trusted LAN, adjust the
+subnet for your network and restart `serve`.
+
+```sh
+LISTEN=0.0.0.0:8098
+ALLOWED_NETWORKS=192.168.1.0/24,127.0.0.1/32,::1/128
+```
+
+Use literal IPv4 or IPv6 CIDRs. Use `/32` for one IPv4 address or `/128`
+for one IPv6 address. Include loopback explicitly if you need local access.
+An unset or empty list disables filtering. Invalid entries prevent startup
+and fail the listener check in `music-backup doctor`.
+
+Clients outside the list receive HTTP 403. The server checks the direct
+connection and ignores forwarding headers. If a proxy or container network
+rewrites client addresses, restrict access there too. Allowing a proxy's
+address grants access to everyone who can reach the UI through it.
+
+**The UI has no login.** Anyone allowed through can run backups and restores.
 
 ## Schedule and retention
 
