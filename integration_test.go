@@ -59,7 +59,16 @@ func TestResticRoundTrip(t *testing.T) {
 		}
 		return out
 	}
-	run("restic", "init")
+	if err := c.ensureRepository(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	before := run("restic", "cat", "config")
+	if err := c.ensureRepository(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, run("restic", "cat", "config")) {
+		t.Fatal("repository changed on restart")
+	}
 	if err := os.Mkdir(c.Music, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -71,6 +80,9 @@ func TestResticRoundTrip(t *testing.T) {
 	runCLI(t, c, 0, "doctor", "--json")
 	wrong := loadConfig()
 	wrong.ResticEnv["RESTIC_PASSWORD"] = "wrong-password"
+	if err := wrong.ensureRepository(t.Context()); err == nil || !strings.Contains(err.Error(), "cannot open") {
+		t.Fatalf("wrong password should fail the probe: %v", err)
+	}
 	if out := runCLI(t, wrong, 1, "doctor", "--json"); strings.Contains(out, "wrong-password") || !strings.Contains(out, "cannot open repository") {
 		t.Fatal(out)
 	}

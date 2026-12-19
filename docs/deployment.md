@@ -102,6 +102,38 @@ services.music-backup = {
   `services.music-backup.watch.enable = true;` and configure `settings.NTFY`.
   Adjust the timer with `watch.schedule`.
 
+## Automatic repository initialization
+
+Both Nix modules default to `initializeRepository = false;`. To create a
+password-protected repository on first use, add one of these settings
+alongside the corresponding example above.
+
+```nix
+# NixOS, per instance
+services.music-backup.albums.initializeRepository = true;
+
+# Home Manager
+services.music-backup.initializeRepository = true;
+```
+
+Provide the password in advance, for example through `RESTIC_PASSWORD_FILE`.
+The service account needs permission to create the repository. NixOS runs
+`music-backup ensure-repository` before starting the service. Home Manager
+runs it before the web service and scheduled jobs, including when the web
+service is disabled. You can also run the command manually with the same
+settings. It leaves the music-backup configuration untouched.
+
+The command opens the repository and runs `restic init` only when Restic
+reports a missing repository (exit code 10). Other errors, including a
+wrong password, stop startup. Leave this option off for passwordless
+repositories.
+
+Make sure the backup destination is mounted before startup. A missing
+mount or a typo in the path can look like a new repository. For an absolute
+`RESTIC_REPOSITORY` path, the NixOS module adds mount dependencies when
+initialization is enabled. With Home Manager or `RESTIC_REPOSITORY_FILE`,
+arrange destination mounts separately.
+
 ## systemd
 
 The [user units](../contrib/systemd/) expect `~/.local/bin/music-backup`.

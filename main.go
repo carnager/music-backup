@@ -17,6 +17,7 @@ var version string
 const usage = `usage: music-backup COMMAND
 
   init           set up a new configuration (see init --help)
+  ensure-repository  initialize a missing Restic repository using existing settings
   now, daily     check the audio of new and changed tracks, then back up
                  --allow-deletions permits a one-time bulk removal
   weekly         prune this instance’s snapshots using its retention policy
@@ -79,6 +80,15 @@ func main() {
 			c.Policy.MaxMissing = 100
 		}
 		os.Exit(cmdJob(c, cmd))
+	case "ensure-repository":
+		c := configFor("MUSIC", "RESTIC_REPOSITORY")
+		ctx, stop := signalContext()
+		err := c.ensureRepository(ctx)
+		stop()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "music-backup:", err)
+			os.Exit(1)
+		}
 	case "serve":
 		os.Exit(cmdServe(configFor("MUSIC", "RESTIC_REPOSITORY")))
 	case "watch":

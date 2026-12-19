@@ -14,6 +14,7 @@ let
           albums = {
             enable = true;
             user = "root";
+            initializeRepository = true;
             settings = {
               MUSIC = "/srv/albums";
               RESTIC_REPOSITORY = "/backup/albums";
@@ -40,6 +41,9 @@ let
   live = services.music-backup-live;
 in
 assert !(services ? music-backup-inactive);
+assert nixpkgs.lib.hasInfix "/bin/music-backup ensure-repository" units."music-backup-albums.service".text;
+assert !(nixpkgs.lib.hasInfix "ensure-repository" units."music-backup-live.service".text);
+assert builtins.elem "/backup/albums" albums.unitConfig.RequiresMountsFor;
 assert albums.serviceConfig.User == "root";
 assert live.serviceConfig.User == "media";
 assert live.serviceConfig.EnvironmentFile == "/run/secrets/backend";

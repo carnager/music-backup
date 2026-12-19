@@ -35,8 +35,7 @@ func (c *Config) passwordless() bool {
 	return env["RESTIC_PASSWORD"] == "" && env["RESTIC_PASSWORD_FILE"] == "" && env["RESTIC_PASSWORD_COMMAND"] == ""
 }
 
-// restic is run as a program; its log goes to a file in the state folder.
-func (c *Config) restic(ctx context.Context, logName string, args []string, onLine func(line []byte)) (string, error) {
+func (c *Config) resticCommand(ctx context.Context, args ...string) *exec.Cmd {
 	if c.passwordless() {
 		args = append([]string{"--insecure-no-password"}, args...)
 	}
@@ -49,6 +48,35 @@ func (c *Config) restic(ctx context.Context, logName string, args []string, onLi
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 30 * time.Second
 
+	return cmd
+}
+
+// Only Restic exit code 10 means the repository is missing. Never infer
+// absence from backend diagnostics, which may also contain credentials.
+func (c *Config) ensureRepository(ctx context.Context) error {
+	if err := c.checkMount(); err != nil {
+		return err
+	}
+	if c.passwordless() {
+		return fmt.Errorf("repository initialization requires a Restic password, set RESTIC_PASSWORD_FILE")
+	}
+	err := c.resticCommand(ctx, "--no-lock", "--no-cache", "cat", "config").Run()
+	if err == nil {
+		return nil
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 10 {
+		return fmt.Errorf("cannot open Restic repository: %w", err)
+	}
+	if err := c.resticCommand(ctx, "init").Run(); err != nil {
+		return fmt.Errorf("restic init failed: %w", err)
+	}
+	return nil
+}
+
+// restic is run as a program; its log goes to a file in the state folder.
+func (c *Config) restic(ctx context.Context, logName string, args []string, onLine func(line []byte)) (string, error) {
+	cmd := c.resticCommand(ctx, args...)
 	var logBuf bytes.Buffer
 	var logFile io.Writer = &logBuf
 	if logName != "" {

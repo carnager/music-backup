@@ -91,3 +91,36 @@ func TestSettingsRedaction(t *testing.T) {
 		t.Fatal("settings missing or private data exposed")
 	}
 }
+
+func TestEnsureRepositoryFailures(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	stub := `#!/bin/sh
+if [ "$1" = init ]; then
+  echo init > "$MARKER"
+  exit 1
+fi
+echo "private backend details" >&2
+exit "$PROBE_STATUS"
+`
+	if err := os.WriteFile(filepath.Join(dir, "restic"), []byte(stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "called")
+	t.Setenv("MARKER", marker)
+	for _, tc := range []struct {
+		status, password string
+		init             bool
+	}{
+		{"1", "secret", false}, {"12", "secret", false}, {"10", "", false}, {"10", "secret", true},
+	} {
+		t.Setenv("PROBE_STATUS", tc.status)
+		c := Config{ResticEnv: map[string]string{"RESTIC_PASSWORD": tc.password}}
+		if err := c.ensureRepository(t.Context()); err == nil || strings.Contains(err.Error(), "private backend details") {
+			t.Fatalf("probe %s: %v", tc.status, err)
+		}
+		if _, err := os.Stat(marker); (err == nil) != tc.init {
+			t.Fatalf("probe %s: expected init=%t", tc.status, tc.init)
+		}
+	}
+}

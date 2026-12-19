@@ -11,6 +11,7 @@ let
   instanceModule = {
     options = {
       enable = lib.mkEnableOption "this music-backup instance";
+      initializeRepository = lib.mkEnableOption "initializing a missing password-protected Restic repository before startup";
       user = mkOption {
         type = types.nonEmptyStr;
         description = "Existing account that runs the web page, backups and restores.";
@@ -44,13 +45,15 @@ let
     let
       unit = "music-backup-${name}";
       state = "/var/lib/${unit}";
+      repository = instance.settings.RESTIC_REPOSITORY or "";
     in
     lib.nameValuePair unit {
       description = "Music backup for ${name}";
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      unitConfig.RequiresMountsFor = [ instance.settings.MUSIC ];
+      unitConfig.RequiresMountsFor = [ instance.settings.MUSIC ]
+        ++ lib.optional (instance.initializeRepository && lib.hasPrefix "/" repository) repository;
       environment = lib.mapAttrs (_: toString) instance.settings // {
         INSTANCE = instance.settings.INSTANCE or name;
         SCHEDULE = instance.settings.SCHEDULE or "builtin";
@@ -71,6 +74,9 @@ let
         Restart = "on-failure";
         RestartSec = 5;
         TimeoutStopSec = 90;
+      }
+      // lib.optionalAttrs instance.initializeRepository {
+        ExecStartPre = "${lib.getExe instance.package} ensure-repository";
       }
       // lib.optionalAttrs (instance.environmentFile != null) {
         EnvironmentFile = instance.environmentFile;

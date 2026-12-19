@@ -17,10 +17,13 @@ let
   );
 
   builtinSchedule = (settings.SCHEDULE or "external") == "builtin";
+  # Share a single probe if persistent timers and the web service start together.
+  repositoryUnits = lib.optional cfg.initializeRepository "music-backup-repository.service";
   job = description: command: {
     Unit = {
       Description = description;
-      After = [ "network-online.target" ];
+      After = [ "network-online.target" ] ++ repositoryUnits;
+      Requires = repositoryUnits;
     };
     Service = {
       Type = "oneshot";
@@ -44,6 +47,8 @@ in
 {
   options.services.music-backup = {
     enable = lib.mkEnableOption "the music backup: the daily, weekly and monthly jobs, and the web page";
+
+    initializeRepository = lib.mkEnableOption "initializing a missing password-protected Restic repository before the web service or scheduled jobs";
 
     package = lib.mkOption {
       type = lib.types.package;
@@ -151,6 +156,19 @@ in
         xdg.configFile."music-backup/config" = lib.mkIf (settings != { }) { text = configText; };
       }
 
+      (lib.mkIf (cfg.enable && cfg.initializeRepository) {
+        systemd.user.services.music-backup-repository = {
+          Unit = {
+            Description = "Check or initialize the music backup repository";
+            After = [ "network-online.target" ];
+          };
+          Service = {
+            Type = "oneshot";
+            ExecStart = "${exe} ensure-repository";
+          };
+        };
+      })
+
       (lib.mkIf (cfg.enable && !builtinSchedule) {
         systemd.user.services = {
           music-backup-daily = job "Music backup: check the audio, then back up" "daily";
@@ -170,7 +188,8 @@ in
         systemd.user.services.music-backup-web = {
           Unit = {
             Description = "The music backup's web page";
-            After = [ "network-online.target" ];
+            After = [ "network-online.target" ] ++ repositoryUnits;
+            Requires = repositoryUnits;
           };
           Service = {
             ExecStart = "${exe} serve";
