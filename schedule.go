@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -13,20 +14,7 @@ import (
 type schedule struct {
 	job, at, path string
 	next          time.Time
-}
-
-func (p *schedule) after(now time.Time) time.Time {
-	clock, _ := time.Parse("15:04", p.at)
-	for day := 0; ; day++ {
-		d := now.AddDate(0, 0, day)
-		if p.job == "weekly" && d.Weekday() != time.Sunday || p.job == "monthly" && d.Day() != 1 {
-			continue
-		}
-		t := time.Date(d.Year(), d.Month(), d.Day(), clock.Hour(), clock.Minute(), 0, 0, d.Location())
-		if t.After(now) {
-			return t
-		}
-	}
+	rule          recurrence
 }
 
 func (p *schedule) save() error {
@@ -38,33 +26,56 @@ func (p *schedule) save() error {
 }
 
 func (c *Config) validateSchedule() error {
+	_, err := c.plans()
+	return err
+}
+
+func (c *Config) plans() ([]*schedule, error) {
 	switch c.Schedule {
 	case "external":
-		return nil
+		return nil, nil
 	case "builtin":
 	default:
-		return errors.New("SCHEDULE must be builtin or external")
+		return nil, errors.New("SCHEDULE must be builtin or external")
 	}
+	var plans []*schedule
 	for _, job := range []string{"daily", "weekly", "monthly"} {
-		at := c.Times[job]
-		if _, err := time.Parse("15:04", at); err != nil || len(at) != 5 {
-			return fmt.Errorf("invalid %s time %q, expected HH:MM", job, at)
+		if c.Rules[job] == "off" {
+			continue
 		}
+		rule, err := parseRecurrence(c.scheduleLabel(job))
+		if err != nil {
+			if c.Rules[job] == "" {
+				return nil, fmt.Errorf("invalid %s time %q, expected HH:MM", job, c.Times[job])
+			}
+			return nil, fmt.Errorf("invalid %s: %w", scheduleKeys[job], err)
+		}
+		// Preserve legacy HH:MM state keys and keep the saved key one token.
+		key := c.Times[job]
+		if c.Rules[job] != "" {
+			key = strings.ReplaceAll(strings.ToLower(c.Rules[job]), " ", "_")
+		}
+		plans = append(plans, &schedule{job: job, at: key, path: c.state(job + ".next"), rule: rule})
 	}
-	return nil
+	return plans, nil
 }
 
 func (s *server) initSchedule(now time.Time) error {
-	if err := s.c.validateSchedule(); err != nil {
+	plans, err := s.c.plans()
+	if err != nil || s.c.Schedule == "external" {
 		return err
 	}
-	if s.c.Schedule == "external" {
-		return nil
+	for job, rule := range s.c.Rules {
+		if rule == "off" {
+			// Re-enabling a job must not replay runs from its disabled period.
+			if err := os.Remove(s.c.state(job + ".next")); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
 	}
-	for _, job := range []string{"daily", "weekly", "monthly"} {
-		p := &schedule{job: job, at: s.c.Times[job], path: s.c.state(job + ".next")}
+	for _, p := range plans {
 		data, err := os.ReadFile(p.path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		var at string
@@ -72,13 +83,13 @@ func (s *server) initSchedule(now time.Time) error {
 		if _, err := fmt.Sscan(string(data), &at, &stamp); err == nil && at == p.at && stamp > 0 {
 			p.next = time.Unix(stamp, 0)
 		} else {
-			p.next = p.after(now)
+			p.next = p.rule.after(now, p.next)
 			if err := p.save(); err != nil {
 				return err
 			}
 		}
-		s.schedule = append(s.schedule, p)
 	}
+	s.schedule = plans
 	return nil
 }
 
@@ -96,7 +107,7 @@ func (s *server) runDue(now time.Time) {
 			}
 			return
 		}
-		p.next = p.after(now)
+		p.next = p.rule.after(now, p.next)
 		if err := p.save(); err != nil {
 			fmt.Fprintln(os.Stderr, "music-backup:", err)
 		}

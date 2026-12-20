@@ -199,6 +199,7 @@ func (s *server) status(w http.ResponseWriter, r *http.Request) {
 			"passwordSource": c.passwordSource(),
 			"stateDir":       c.StateDir,
 			"times":          c.Times,
+			"rules":          c.Rules,
 			"zone":           time.Now().Format("MST (UTC-07:00)"),
 			"notifications":  c.Ntfy != "",
 			"watcher":        c.StampHost != "",

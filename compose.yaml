@@ -9,6 +9,9 @@ services:
     environment:
       ALLOWED_NETWORKS: "${ALLOWED_NETWORKS:-}"
       INSTANCE: ${INSTANCE:-default}
+      BACKUP_SCHEDULE: "${BACKUP_SCHEDULE:-}"
+      PRUNE_SCHEDULE: "${PRUNE_SCHEDULE:-}"
+      CHECK_SCHEDULE: "${CHECK_SCHEDULE:-}"
       TZ: ${TZ:-UTC}
       RESTIC_REPOSITORY: /repository
       RESTIC_PASSWORD_FILE: /run/secrets/restic-password

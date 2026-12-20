@@ -2,10 +2,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 const DAY = 86400;
-// A nightly backup older than this is a warning; this much older, an alarm.
-const LATE = 1.5 * DAY,
-  MISSING = 2.5 * DAY;
-
 const el = (tag, cls, text) => {
   const made = document.createElement(tag);
   if (cls) made.className = cls;
@@ -104,13 +100,16 @@ function problems(s) {
   const daily = s.history.filter((e) => e.job === "daily");
   const lastDaily = daily[daily.length - 1];
   const lastGood = [...daily].reverse().find((e) => e.result === "ok");
-  const quiet = Date.now() / 1000 - (lastGood ? lastGood.time : 0);
+  // Assume a nightly backup unless the built-in scheduler has a custom rule.
+  const custom = s.schedule === "builtin" && s.settings.rules?.daily;
+  const due = custom ? s.next.daily : lastGood?.time + DAY;
+  const lateBy = due ? Date.now() / 1000 - due : 0;
   const backupNow = () => button("Back up now", "main", () => post("/api/jobs/daily"));
   const unlock = () => button("Clear stale locks", "", () => post("/api/unlock"), "Confirm removal");
 
-  if (lastGood && quiet > LATE && lastDaily.result === "ok") {
+  if (lastGood && lateBy > DAY / 2 && lastDaily.result === "ok") {
     found.push({
-      level: quiet > MISSING ? "bad" : "warn",
+      level: lateBy > 1.5 * DAY ? "bad" : "warn",
       title: "Backup overdue",
       why: "Check the schedule and library mount, then run a backup.",
       buttons: [],
@@ -346,9 +345,9 @@ function renderSettings(s) {
       ? [
           ["Scheduler", "Built in"],
           ["Server time", cfg.zone],
-          ["Backup", `Daily at ${cfg.times.daily}`],
-          ["Pruning", `Sunday at ${cfg.times.weekly}`],
-          ["Full check", `First of month at ${cfg.times.monthly}`],
+          ["Backup", cfg.rules?.daily || `Daily at ${cfg.times.daily}`],
+          ["Pruning", cfg.rules?.weekly || `Sunday at ${cfg.times.weekly}`],
+          ["Full check", cfg.rules?.monthly || `First of month at ${cfg.times.monthly}`],
         ]
       : [
           ["Scheduler", "External"],
@@ -571,7 +570,7 @@ function overview(s) {
         text = el("div");
       text.append(
         el("b", "", names[job]),
-        el("small", "", s.next[job] ? when(s.next[job]) : "Next run unknown"),
+        el("small", "", s.next[job] ? when(s.next[job]) : s.schedule === "builtin" ? "Off" : "Next run unknown"),
       );
       row.append(icon(job), text);
       return row;

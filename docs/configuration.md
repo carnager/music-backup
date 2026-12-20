@@ -100,6 +100,37 @@ Jobs run one at a time. The scheduler catches up once per overdue job after
 downtime. Manual runs leave the schedule unchanged. Closing the browser
 leaves jobs running. Stopping `serve` cancels jobs it started.
 
+### Custom schedules
+
+Override any job independently in the config file or environment. For
+Docker Compose, put the same three schedule variables in `.env`.
+Restart `serve` or recreate the container to apply changes.
+
+```sh
+SCHEDULE=builtin
+BACKUP_SCHEDULE="Mon, Thu at 03:30"
+PRUNE_SCHEDULE="Sunday at 05:00"
+CHECK_SCHEDULE="monthly on 1 at 06:00"
+```
+
+All three settings accept the same case-insensitive formats in server local time.
+
+| Example | When it runs |
+| --- | --- |
+| `daily at 03:30` | Every day |
+| `weekdays at 03:30` | Monday through Friday |
+| `Monday, Thursday at 03:30` | Selected days, using full names or three-letter abbreviations |
+| `every 3 days at 03:30` | At the next 03:30, then every third calendar day (intervals from 1 to 365 days) |
+| `monthly on 15 at 06:00` | On that day of each month (1–31), skipping months without that date |
+| `off` | Manual runs only |
+
+Each schedule overrides its corresponding `*_AT` setting. Omit it to keep
+the original timing. Changing a schedule starts it in the future. After
+downtime, an unchanged interval catches up once and keeps its original dates.
+
+The separate `music-backup watch` command still alerts after 48 hours
+without a successful backup, even when backups are intentionally farther apart.
+
 ## Library safeguards
 
 - `REQUIRED_MOUNT` checks that the specified Linux mount point exists and

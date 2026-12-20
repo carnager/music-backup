@@ -84,7 +84,7 @@ func (c *Config) doctor(ctx context.Context) ([]diagnostic, bool) {
 	}
 	detail := "external scheduling, verify your timer or cron job"
 	if c.Schedule == "builtin" {
-		detail = fmt.Sprintf("built in, daily %s, Sun %s, first of month %s (requires serve)", c.Times["daily"], c.Times["weekly"], c.Times["monthly"])
+		detail = fmt.Sprintf("built in, backup %s, pruning %s, full check %s (requires serve)", c.scheduleLabel("daily"), c.scheduleLabel("weekly"), c.scheduleLabel("monthly"))
 	}
 	if err := c.validateSchedule(); err != nil {
 		check("schedule", "", err)

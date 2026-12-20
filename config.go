@@ -21,6 +21,7 @@ type Config struct {
 	ResticEnv       map[string]string
 	Schedule        string
 	Times           map[string]string
+	Rules           map[string]string
 	Ntfy            string // ntfy topic URL
 	NtfyToken       string // from NTFY_TOKEN_FILE, or ntfy-token beside the config
 	StampHost       string // where a good run leaves its time, for "watch"
@@ -145,6 +146,14 @@ func loadConfig() *Config {
 	c.AllowedNetworks = values["ALLOWED_NETWORKS"]
 	if c.AllowedNetworks == "" {
 		c.AllowedNetworks = os.Getenv("ALLOWED_NETWORKS")
+	}
+	c.Rules = make(map[string]string)
+	for job, key := range scheduleKeys {
+		rule := strings.Join(strings.Fields(get(key, "")), " ")
+		if strings.EqualFold(rule, "off") {
+			rule = "off"
+		}
+		c.Rules[job] = rule
 	}
 	c.configErr = configErr
 	c.Policy, c.policyErr = readPolicy(get)
